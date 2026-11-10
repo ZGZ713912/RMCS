@@ -215,6 +215,10 @@ private:
                 command.register_output(prefix + "/tx_sequence", tx_sequence_[i], std::uint64_t{0});
             }
             command.register_input("/wheel_leg/enable_request", enable_request_);
+            command.register_input(
+                "/wheel_leg/identification/selected_side", identification_side_, false);
+            command.register_input(
+                "/wheel_leg/identification/wheel_only", identification_wheels_, false);
             command.register_input("/chassis/reset_count", reset_count_);
             status.register_output(
                 "/wheel_leg/latency/trace_dropped", trace_dropped_, std::uint64_t{0});
@@ -282,9 +286,14 @@ private:
             *feedback_available_output_ = available;
             *feedback_fresh_output_ = fresh;
             update_feedback_warning();
-            const bool ready = available && enabled_[0] && enabled_[1] && mit_sent_[0]
-                            && mit_sent_[1] && wheel_leg_dm_pair_enabled(pair_feedback(0))
-                            && wheel_leg_dm_pair_enabled(pair_feedback(1));
+            const int selected = identification_side_.ready() ? *identification_side_ : -1;
+            const bool ready = selected >= 0 && selected < 2
+                                 ? enabled_[selected] && mit_sent_[selected]
+                                       && wheel_leg_dm_pair_enabled(pair_feedback(selected))
+                                 : available && enabled_[0] && enabled_[1] && mit_sent_[0]
+                                       && mit_sent_[1]
+                                       && wheel_leg_dm_pair_enabled(pair_feedback(0))
+                                       && wheel_leg_dm_pair_enabled(pair_feedback(1));
             if (ready_ && !ready && requested_snapshot_.load(std::memory_order_relaxed))
                 RCLCPP_WARN(
                     status_.get_logger(), "WheelLeg drive readiness lost: %s",
@@ -326,21 +335,32 @@ private:
             last_reset_ = *reset_count_;
             const std::array pairs{pair_feedback(0), pair_feedback(1)};
             const bool available = feedback_available();
+            const int selected = identification_side_.ready() ? *identification_side_ : -1;
+            const bool joint_identification = selected >= 0 && selected < 2;
+            const bool wheel_identification =
+                identification_wheels_.ready() && *identification_wheels_;
+            const bool experiment_available = wheel_leg_experiment_available(
+                selected, wheel_identification, {pairs[0].available, pairs[1].available},
+                wheel_leg_feedback_available(now_ns, motor_last_ns_[0], motor_last_ns_[1]),
+                available);
             const bool requested = !status_.gimbal_only_ && *enable_request_ && dr16_fresh()
-                                && available && !both_down;
+                                && experiment_available && !both_down;
             requested_snapshot_.store(requested, std::memory_order_relaxed);
             // Same drive gate as the legs, minus leg feedback availability (own board, own CAN).
             const bool gimbal_requested = *enable_request_ && dr16_fresh() && !both_down;
             gimbal_drive_requested_.store(gimbal_requested, std::memory_order::relaxed);
-            const std::array requests{requested, requested};
+            const auto requests =
+                wheel_leg_experiment_requests(requested, selected, wheel_identification);
             for (int side = 0; side < 2; ++side)
-                if (enabled_[side] != requested)
+                if (enabled_[side] != requests[side])
                     mit_sent_[side] = false;
             auto actions = normal_action_gate_.apply(
                 command_schedulers_.next(requests, down_edge), requests, pairs);
-            const bool wheel_allowed = requested && mit_sent_[0] && mit_sent_[1]
-                                    && wheel_leg_dm_pair_enabled(pairs[0])
-                                    && wheel_leg_dm_pair_enabled(pairs[1]);
+            const bool wheel_allowed =
+                wheel_identification ? requested
+                                     : !joint_identification && requested && mit_sent_[0]
+                                           && mit_sent_[1] && wheel_leg_dm_pair_enabled(pairs[0])
+                                           && wheel_leg_dm_pair_enabled(pairs[1]);
             {
                 auto builder = board_->start_transmit();
                 // M3508 IDs 1/2 are the wheels and ID 3 is the feeder, all behind the
@@ -389,7 +409,9 @@ private:
                     actions, {0, 2, 1, 3}, [&](std::size_t axis, Action action) {
                         const auto side = axis / 2;
                         const auto& motor = axis % 2 == 0 ? hip_motors_[side] : knee_motors_[side];
-                        auto packet = joint_command(motor, action, available);
+                        auto packet = joint_command(
+                            motor, action,
+                            joint_identification ? pairs[side].available : available);
                         builder.can_transmit(
                             axis % 2 == 0 ? Spec::kCans.kCan1 : Spec::kCans.kCan2,
                             {.can_id = motor.send_id(), .can_data = packet.as_bytes()});
@@ -414,9 +436,9 @@ private:
                                  .value = *tx_torque_[axis]});
                     });
                 for (int side = 0; side < 2; ++side) {
-                    if (requested && available && actions[side] == Action::kMit)
+                    if (requests[side] && actions[side] == Action::kMit)
                         mit_sent_[side] = true;
-                    enabled_[side] = requested;
+                    enabled_[side] = requests[side];
                 }
             }
             if (latency_trace_)
@@ -880,6 +902,8 @@ private:
         std::array<OutputInterface<std::uint64_t>, 6> feedback_ns_outputs_,
             feedback_sequence_outputs_;
         InputInterface<bool> enable_request_;
+        InputInterface<int> identification_side_;
+        InputInterface<bool> identification_wheels_;
         InputInterface<std::size_t> reset_count_;
         std::size_t last_reset_ = 0;
         device::DjiMotor wheel_motors_[2];

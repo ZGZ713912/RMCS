@@ -251,7 +251,8 @@ public:
         *wheel_high_speed_stage_ = false;
         update_feedback();
         *feedback_diagnostic_ = static_cast<int>(sensor_health(now_ns));
-        const bool ready = drives_ready() && *hardware_ready_;
+        const bool ready = kind_ == 1 ? control_feedback_issue(now_ns) == SweepStop::kNone
+                                     : drives_ready() && *hardware_ready_;
         const bool started =
             session_.update(now, *remote_fresh_, *left_, *right_, control_feedback_issue(now_ns));
         if (session_.state == SweepState::kResetReady) {
@@ -740,7 +741,7 @@ private:
     bool drives_ready() const {
         for (std::size_t i = 0; i < 4; ++i) {
             const bool active = kind_ != 1 && static_cast<int>(i / 2) == side_;
-            if (*fault_[i] != 0 || *status_[i] != (active ? 1 : 0))
+            if (active && (*fault_[i] != 0 || *status_[i] != 1))
                 return false;
         }
         return true;

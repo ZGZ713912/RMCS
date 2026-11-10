@@ -590,6 +590,21 @@ TEST(FrequencySweepHardware, DjiEncodedTorquePreservesSignAndClips) {
     }
 }
 
+TEST(FrequencySweepHardware, IdentificationEnablesOnlySelectedPair) {
+    using rmcs_core::hardware::wheel_leg_experiment_available;
+    EXPECT_TRUE(wheel_leg_experiment_available(0, false, {true, false}, false, false));
+    EXPECT_TRUE(wheel_leg_experiment_available(1, false, {false, true}, false, false));
+    EXPECT_FALSE(wheel_leg_experiment_available(0, false, {false, true}, true, true));
+    EXPECT_FALSE(wheel_leg_experiment_available(-1, false, {true, true}, true, false));
+    EXPECT_TRUE(wheel_leg_experiment_available(-1, true, {false, false}, true, false));
+    using rmcs_core::hardware::wheel_leg_experiment_requests;
+    EXPECT_EQ(wheel_leg_experiment_requests(true, 0, false), (std::array{true, false}));
+    EXPECT_EQ(wheel_leg_experiment_requests(true, 1, false), (std::array{false, true}));
+    EXPECT_EQ(wheel_leg_experiment_requests(false, 0, false), (std::array{false, false}));
+    EXPECT_EQ(wheel_leg_experiment_requests(true, -1, true), (std::array{false, false}));
+    EXPECT_EQ(wheel_leg_experiment_requests(true, -1, false), (std::array{true, true}));
+}
+
 TEST(FrequencySweepCsv, StrictModeRejectsMissingAndUnsupportedSignals) {
     rclcpp::init(0, nullptr);
     {

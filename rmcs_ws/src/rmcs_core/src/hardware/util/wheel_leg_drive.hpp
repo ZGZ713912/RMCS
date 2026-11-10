@@ -9,6 +9,22 @@
 
 namespace rmcs_core::hardware {
 
+constexpr std::array<bool, 2>
+    wheel_leg_experiment_requests(bool requested, int selected, bool wheels) noexcept {
+    const bool joints = selected >= 0 && selected < 2;
+    return {
+        requested && !wheels && (!joints || selected == 0),
+        requested && !wheels && (!joints || selected == 1)};
+}
+
+constexpr bool wheel_leg_experiment_available(
+    int selected, bool wheels, std::array<bool, 2> pair_available, bool wheels_available,
+    bool all_available) noexcept {
+    return selected >= 0 && selected < 2 ? pair_available[selected]
+         : wheels                        ? wheels_available
+                                         : all_available;
+}
+
 template <typename Now, typename... Stamps>
 bool wheel_leg_feedback_fresh(Now read_now, std::int64_t timeout_ns, const Stamps&... stamps) {
     static_assert(sizeof...(Stamps) > 0);
