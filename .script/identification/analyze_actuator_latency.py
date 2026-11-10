@@ -221,10 +221,12 @@ def deployment_result(path, events):
     base = "/wheel_leg/rl/"
     actions, first_pd, accepts, frames, pd_events = {}, {}, {}, {}, {}
     counters, previous_counters = {}, {}
+    shadow_modes = set()
     with Path(path).open(newline="", encoding="utf-8-sig") as stream:
         for row in csv.DictReader(stream):
             if None in row or any(value is None for value in row.values()):
                 raise ValueError("Incomplete deployment CSV")
+            shadow_modes.add(row.get(base + "latency/shadow", "0").lower() in ("1", "true"))
             def number(suffix):
                 value = row.get(base + suffix, "0")
                 return int(value) if value not in ("nan", "") else 0
@@ -284,6 +286,7 @@ def deployment_result(path, events):
                 axis_queue[name].append(float(milliseconds(frame_ns, first_pd[sequence])))
                 axis_total[name].append(float(milliseconds(frame_ns, stamps[0])))
     return {"observed_actions": len(actions), "observed_first_pd_actions": len(first_pd), "counters": counters,
+            "measurement_mode": "shadow_zero_output" if shadow_modes == {True} else "mixed" if len(shadow_modes) > 1 else "actuation_gated",
             "latency_ms": {name: summary(values) for name, values in steps.items()},
             "pd_compute_ms": summary(list(pd_events.values())),
             "first_pd_to_first_host_frame_assembly_ms": {name: summary(values) for name, values in axis_queue.items()},

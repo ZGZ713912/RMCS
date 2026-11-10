@@ -118,6 +118,7 @@ value_collector:
       - /wheel_leg/left_hip_joint/velocity
       - /wheel_leg/left_hip_joint/torque
       - /wheel_leg/left_hip_joint/max_torque
+      - /wheel_leg/left_hip_joint/angle_wrap_span
       - /wheel_leg/left_hip_joint/control_torque
       - /wheel_leg/left_hip_joint/feedback_sequence
       - /wheel_leg/left_hip_joint/feedback_steady_ns
@@ -138,6 +139,7 @@ value_collector:
       - /wheel_leg/left_knee_joint/velocity
       - /wheel_leg/left_knee_joint/torque
       - /wheel_leg/left_knee_joint/max_torque
+      - /wheel_leg/left_knee_joint/angle_wrap_span
       - /wheel_leg/left_knee_joint/control_torque
       - /wheel_leg/left_knee_joint/feedback_sequence
       - /wheel_leg/left_knee_joint/feedback_steady_ns
@@ -158,6 +160,7 @@ value_collector:
       - /wheel_leg/right_hip_joint/velocity
       - /wheel_leg/right_hip_joint/torque
       - /wheel_leg/right_hip_joint/max_torque
+      - /wheel_leg/right_hip_joint/angle_wrap_span
       - /wheel_leg/right_hip_joint/control_torque
       - /wheel_leg/right_hip_joint/feedback_sequence
       - /wheel_leg/right_hip_joint/feedback_steady_ns
@@ -178,6 +181,7 @@ value_collector:
       - /wheel_leg/right_knee_joint/velocity
       - /wheel_leg/right_knee_joint/torque
       - /wheel_leg/right_knee_joint/max_torque
+      - /wheel_leg/right_knee_joint/angle_wrap_span
       - /wheel_leg/right_knee_joint/control_torque
       - /wheel_leg/right_knee_joint/feedback_sequence
       - /wheel_leg/right_knee_joint/feedback_steady_ns

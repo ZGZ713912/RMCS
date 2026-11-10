@@ -32,6 +32,28 @@ python3 .script/identification/prepare_actuator_latency.py \
 
 启动生成的命令后，MIDDLE/MIDDLE 开始；其他开关状态输出零力矩；DOWN/DOWN 失能并清空保持积分和故障。完成状态锁存，DOWN/DOWN 后可再次开始。遥控丢失或反馈超时停止输出。实际位移、速度越界或已就绪驱动掉线会停止并记录故障，需要 DOWN/DOWN 复位。不要将这一入口用于自由接地平衡试验。
 
+### 无遥控器的专用测试
+
+`--software-start` 仅用于独立延迟探针图。它同时打开探针的一次性启动和硬件的延迟测试门控，不伪造 DR16 在线。默认启动后等待 5 s，完整实验在 90 s 硬超时内结束；硬件只接受同一截止时间、正确测试轴、正常事件记录器及不超过 10 ms 的控制心跳，最长租约为 120 s。门控一旦在运行中关闭就锁存，反馈恢复也不会自动重启。新实验必须使用新进程和新采集目录。
+
+先在开发容器中 `build-rmcs`、`sync-remote`，再准备与安装产物匹配的配置。下面的本地目录和远端目录分别用于归档与实际写盘：
+
+```bash
+python3 .script/identification/prepare_actuator_latency.py \
+  --axis left_wheel --software-start --torque-limit 0.75 \
+  --output /workspaces/RMCS/.codex/report/latency-left-wheel-001 \
+  --runtime-output /root/actuator_latency/left-wheel-001
+python3 .script/identification/capture_actuator_latency.py \
+  /workspaces/RMCS/.codex/report/latency-left-wheel-001 \
+  --fixture body_and_legs_fixed_wheels_airborne
+```
+
+`--fixture` 必须如实记录现场状态。轮端也允许 `body_supported_wheels_airborne`；关节电流响应测试要求车体及腿部固定。准备器的 `--torque-limit` 同时约束保持和探针力矩，不改变硬件原有力矩帽。程序仍保持 DM 的电机端 Kp、Kd 为零。轮端只等待选定轮的反馈，不等待腿部使能。
+
+采集器拒绝与现有 executor 并行，核对参数、源码及远端二进制哈希后才启动。它临时通过远端 `set-robot wheel-leg-latency` 选择默认遥控门控配置，再直接加载本次冻结参数；使用无自动重启的单次进程。结束时恢复原来的默认配置，保存实际进程、二进制身份、固定方式、退出状态和完整日志，拉取 `events.csv`、`control.csv`、`runtime.json` 和 `console.log`。传输失败时保留远端原件，可用 `--fetch-only` 补取。
+
+`/wheel_leg/latency/stop` 是 `std_srvs/srv/Trigger` 停止服务，停止锁存到进程退出。实际 DR16 恢复在线后双 DOWN 仍能停止软件测试。软件测试的故障码为：1 位移/速度越界，2 驱动就绪丢失，3 记录器异常，4 运行中反馈丢失，5 停止服务或双 DOWN，6 硬超时，7 硬件测试门控关闭。完成和故障都会停止六轴输出。
+
 驱动就绪后先保持 2 s。腿部在此期间使用有界负载积分消除部分稳态误差，随后冻结积分，继续位置 PD 保持。探针叠加在主机保持力矩后，再统一限幅。默认 6 个段，每段 10 s，段间留 1 s；共约 68 s。前三段为 50%、75%、100% 幅值，后三段为对应幅值的独立验证信号。每段先使用正负 5/10/20/50 ms 脉冲，之后使用确定性伪随机信号；跳过调度 tick 不会改变后续信号的索引。`--bit-duration`、`--segment-duration`、`--amplitude` 控制信号，不需要改源码。
 
 轮端默认探针峰值 0.3 N·m，关节默认 1 N·m。幅值是否足够取决于实际电流噪声和量化；不能因位置没动就继续增大到起动摩擦。饱和段整体排除，保留原始记录。温度、姿态、供电、固定方式以及轮的实际速度应随实验记录，不能将不同工况的结果静默合并。
@@ -64,6 +86,10 @@ python3 .script/identification/prepare_actuator_latency.py \
 ```
 
 它沿用原模型、观测、策略频率、200 Hz PD 和使能逻辑；准备文件不等于部署或硬件运行。`--control` 分析会按 action sequence 匹配观测帧就绪、排队、推理起止、结果准备、首次发布、目标接收、首次 PD 使用。保持同一动作的多次 tick 不重复计入首次延迟。未接收提交、待推理观测被覆盖、结果被覆盖、PD 前目标被替代分别计数。每个源反馈的采样/上行延迟依旧未知；`frame_source_oldest_ns` 只表示主机已收到的源样本年龄。
+
+遥控器缺失时，给上述准备命令增加 `--deployment-shadow`，再用同一个远端采集器运行。影子模式使用原模型、真实观测适配、工作线程及 200 Hz PD/限幅计算，但不发出电机使能，六轴力矩输出始终为零，禁止自起脚本。采集器运行 30 s，并检查影子标记、零使能、故障状态及至少 500 个动作进入 PD。分析结果标为 `shadow_zero_output`；它衡量车载软件时序，不能作为实际施加力矩后的闭环证明。正式部署的 `latency_shadow` 默认关闭。
+
+重复测量必须保留各次原始记录，核对温度、姿态、供电、反馈频率、executor 跳步和记录开销。先完成静止六轴，再按台架条件补充正反转速及关节姿态；不同工况分别报告。稳定性、置信区间和验证误差未通过时，保留拒绝结果，不能把一次最小延迟写成最终补偿值。
 
 `wheel_leg_latency_bench MODEL.onnx OUTPUT.csv SECONDS` 是独立的本机 ONNX 工作线程测试，按 50 Hz 提交、1 kHz 读取，不构造硬件或 PD。它可验证时钟顺序、异步拷贝及工作线程延迟，但不能代表车载部署延迟或实际电机回路。
 

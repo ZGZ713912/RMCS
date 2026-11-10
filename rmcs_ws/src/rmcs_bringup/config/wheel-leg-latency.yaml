@@ -19,10 +19,14 @@ wheel_leg:
     dm_mit_torque_max: [54.0, 54.0, 54.0, 54.0]
     dm_control_torque_max: [40.0, 40.0, 40.0, 40.0]
     latency_trace_path: /tmp/wheel_leg_latency_events.csv
+    latency_software_control: false
 
 latency_probe:
   ros__parameters:
     axis: left_wheel
+    start_mode: remote
+    software_arm_delay_s: 5.0
+    software_timeout_s: 90.0
     probe_amplitude_nm: 0.3
     bit_duration_s: 0.01
     segment_duration_s: 10.0
@@ -55,6 +59,9 @@ value_collector:
       - /wheel_leg/latency/control_end_steady_ns
       - /wheel_leg/latency/trace_dropped
       - /wheel_leg/latency/trace_failed
+      - /wheel_leg/latency/software_enable
+      - /wheel_leg/latency/software_permitted
+      - /wheel_leg/latency/software_deadline_ns
       - /wheel_leg/dr16_fresh
       - /wheel_leg/dm_control_ready
       - /wheel_leg/enable_request

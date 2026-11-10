@@ -1,6 +1,8 @@
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <numbers>
+#include <vector>
 
 #include <gtest/gtest.h>
 #include <pluginlib/class_loader.hpp>
@@ -10,6 +12,7 @@
 #include "hardware/device/dm_motor.hpp"
 #include "hardware/util/wheel_leg_drive.hpp"
 #include "identification/wheel_leg_breakaway_probe.hpp"
+#include "identification/wheel_leg_encoder_unwrap.hpp"
 #include "identification/wheel_leg_limit_probe.hpp"
 #include "identification/wheel_leg_load_compensation.hpp"
 #include "identification/wheel_leg_sweep_session.hpp"
@@ -128,7 +131,7 @@ TEST(FrequencySweepSession, CurrentSwitchesStartImmediatelyWithoutResetOrMiddleH
 }
 
 TEST(FrequencySweepSession, FixedYamlProjectsOnlyRunAtBothMiddleAndCompleteOnce) {
-    for (int mode : {1, 2, 3, 4, 5}) {
+    for (int mode : {1, 2, 3, 4, 5, 6}) {
         WheelLegSweepSession session(true, true, mode);
         EXPECT_FALSE(session.update(0, true, Switch::UP, Switch::UP, SweepStop::kNone));
         ASSERT_TRUE(session.update(1, true, Switch::MIDDLE, Switch::MIDDLE, SweepStop::kNone));
@@ -522,6 +525,106 @@ TEST(FrequencySweepTrajectories, HoldingMapHasTwoApproachesAndIndependentSlowLoo
     EXPECT_EQ(loops, (std::array{4, 4}));
 }
 
+// Amplitude of each integer-Hz line, from whole seconds sampled at 1 kHz.
+std::array<std::array<double, 61>, 2>
+    actuator_lines(const WheelLegJointSweepPlan& plan, double from, int seconds) {
+    std::array<std::array<double, 61>, 2> amplitude{};
+    const int n = 1000 * seconds;
+    std::vector<std::array<double, 2>> samples;
+    for (int i = 0; i < n; ++i)
+        samples.push_back(plan.actuator_probe(from + i * 1e-3));
+    for (std::size_t axis = 0; axis < 2; ++axis)
+        for (int hz = 1; hz <= 60; ++hz) {
+            double re = 0, im = 0;
+            for (int i = 0; i < n; ++i) {
+                re += samples[i][axis] * std::cos(2 * std::numbers::pi * hz * i * 1e-3);
+                im += samples[i][axis] * std::sin(2 * std::numbers::pi * hz * i * 1e-3);
+            }
+            amplitude[axis][hz] = 2 * std::hypot(re, im) / n;
+        }
+    return amplitude;
+}
+
+TEST(FrequencySweepTrajectories, ActuatorProbeIsBoundedInterleavedAndOffTheSpeedRamps) {
+    auto g = geometry();
+    WheelLegJointSweepPlan plan(g, -1);
+    plan.start(6, {0, g.at(70 * rad).position}, 0, 40 * rad, 110 * rad);
+    const double turn_s = 4 * std::numbers::pi / 1.5 + 1;
+    EXPECT_NEAR(plan.duration(), 5 + 3 * 65 + 18 * turn_s, 1e-9);
+    std::array<int, 2> holds{}, turns{};
+    std::array<int, 2> directions{};
+    const WheelLegJointSweepPlan::Segment *hold = nullptr, *turn = nullptr;
+    double peak = 0;
+    for (const auto& segment : plan.segments()) {
+        for (double edge : {segment.start, segment.start + segment.duration - 1e-7})
+            for (std::size_t axis = 0; axis < 2; ++axis) {
+                EXPECT_NEAR(plan.actuator_probe(edge)[axis], 0, 1e-10);
+                EXPECT_EQ(plan.at(edge).probe_torque[axis], 0);
+            }
+        if (segment.kind != 12 && segment.kind != 13) {
+            EXPECT_EQ(plan.actuator_probe(segment.start + segment.duration / 2), (std::array{0., 0.}));
+            continue;
+        }
+        if (segment.kind == 13) {
+            ++holds[segment.validation];
+            hold = hold ? hold : &segment;
+        } else {
+            ++turns[segment.validation];
+            ++directions[segment.direction > 0];
+            turn = turn ? turn : &segment;
+            EXPECT_NEAR(std::abs(segment.to.theta - segment.from.theta), 4 * std::numbers::pi, 1e-9);
+            const auto middle = plan.at(segment.start + segment.duration / 2);
+            EXPECT_NEAR(std::abs(middle.dtheta), 1.5, 1e-9);
+            EXPECT_GT(middle.dtheta * segment.direction, 0);
+            EXPECT_DOUBLE_EQ(middle.dq[1], middle.dq[0]);
+        }
+        for (double t = 0; t < segment.duration; t += 1e-3) {
+            const auto probe = plan.actuator_probe(segment.start + t);
+            const auto sample = plan.at(segment.start + t);
+            EXPECT_EQ(sample.probe_torque, (std::array{0., 0.}));
+            EXPECT_NEAR(sample.beta, segment.from.beta, 1e-12);
+            const bool ramp = segment.kind == 12 && (t < 1 || t > segment.duration - 1);
+            for (std::size_t axis = 0; axis < 2; ++axis) {
+                if (ramp) {
+                    EXPECT_NEAR(probe[axis], 0, 1e-12);
+                }
+                peak = std::max(peak, std::abs(probe[axis]));
+            }
+        }
+    }
+    EXPECT_EQ(holds, (std::array{3, 3}));
+    EXPECT_EQ(turns, (std::array{12, 6}));
+    EXPECT_EQ(directions, (std::array{9, 9}));
+    // Schroeder phases: well under the 4 Nm bound that in-phase tones would reach.
+    EXPECT_GT(peak, 2.);
+    EXPECT_LT(peak, 2.4);
+    ASSERT_TRUE(hold && turn);
+    for (const auto& [from, seconds] : {std::pair{hold->start + 1, 28}, std::pair{turn->start + 1.5, 6}}) {
+        const auto lines = actuator_lines(plan, from, seconds);
+        for (std::size_t axis = 0; axis < 2; ++axis)
+            for (int hz = 1; hz <= 60; ++hz) {
+                bool tone = false;
+                for (int k = 0; k < WheelLegJointSweepPlan::kActuatorTones; ++k)
+                    tone |= WheelLegJointSweepPlan::actuator_tone_hz(axis, k) == hz;
+                EXPECT_NEAR(lines[axis][hz], tone ? 4. / 6 : 0, 1e-9) << axis << " " << hz;
+            }
+    }
+}
+
+TEST(FrequencySweepTrajectories, ActuatorProbeRejectsUnsafeConfigAndRange) {
+    auto g = geometry();
+    WheelLegJointSweepPlan::Config config;
+    config.actuator_probe_torque_nm = {8.5, 4};
+    EXPECT_THROW(WheelLegJointSweepPlan(g, -1, config), std::invalid_argument);
+    config = {};
+    config.actuator_turn_speed_rad_s = .5;
+    EXPECT_THROW(WheelLegJointSweepPlan(g, -1, config), std::invalid_argument);
+    WheelLegJointSweepPlan plan(g, -1);
+    EXPECT_THROW(plan.start(6, {0, 0}, 0, 50 * rad, 110 * rad), std::invalid_argument);
+    EXPECT_THROW(plan.start(6, {0, 0}, 0, 40 * rad, 100 * rad), std::invalid_argument);
+    EXPECT_THROW(plan.start(7, {0, 0}, 0, 40 * rad, 110 * rad), std::invalid_argument);
+}
+
 TEST(FrequencySweepProbe, DrivesBothEndsAndHoldsTheHip) {
     auto g = geometry();
     WheelLegLimitProbe::Config c;
@@ -590,6 +693,55 @@ TEST(FrequencySweepHardware, DjiEncodedTorquePreservesSignAndClips) {
     }
 }
 
+TEST(FrequencySweepEncoder, DmPositionWrapsAtTwicePmaxAndUnwrapsExactly) {
+    using Motor = rmcs_core::hardware::device::DmMotor;
+    rmcs_executor::Component::initializing_component_name = "dm_wrap_fixture";
+    PacketFixture fixture;
+    Motor hip{fixture, fixture, "/wrap_hip", Motor::Config{Motor::Type::kDM8009}.set_reversed()};
+    Motor knee{fixture, fixture, "/wrap_knee", Motor::Config{Motor::Type::kDM8009}.set_reversed()};
+    ASSERT_DOUBLE_EQ(hip.angle_wrap_span(), 25.0);
+    const auto feedback = [](double position) {
+        // The drive reports its position folded into [-P_MAX, P_MAX).
+        const double folded = std::remainder(position, 25.0);
+        const auto u = Motor::float_to_uint(folded, -12.5, 12.5, 16);
+        std::array<std::byte, 8> bytes{};
+        bytes[0] = std::byte{0x11};
+        bytes[1] = static_cast<std::byte>(u >> 8);
+        bytes[2] = static_cast<std::byte>(u & 0xFF);
+        bytes[3] = std::byte{0x80};
+        bytes[4] = std::byte{0x08};
+        return rmcs_core::hardware::device::CanPacket8{std::span<const std::byte>(bytes)};
+    };
+    WheelLegEncoderUnwrap hip_angle, knee_angle;
+    const double quantum = 25.0 / 65535;
+    int hip_wraps = 0;
+    // Two common turns through both wraps: the pair difference must stay fixed.
+    for (int i = 0; i <= 2500; ++i) {
+        const double position = 11.0 + .006 * i;
+        hip.update_status(feedback(position));
+        knee.update_status(feedback(position + .6));
+        hip_wraps += i && std::abs(hip.angle() - hip_angle.raw()) > 12;
+        EXPECT_EQ(hip_angle.update(hip.angle(), hip.angle_wrap_span()), i == 0);
+        EXPECT_EQ(knee_angle.update(knee.angle(), knee.angle_wrap_span()), i == 0);
+        EXPECT_NEAR(hip_angle.value(), -position, 2 * quantum);
+        EXPECT_NEAR(knee_angle.value() - hip_angle.value(), -.6, 2 * quantum);
+    }
+    EXPECT_EQ(hip_wraps, 1);
+}
+
+TEST(FrequencySweepEncoder, ImpossibleStepsReanchorInsteadOfCountingAWrap) {
+    WheelLegEncoderUnwrap angle;
+    EXPECT_FALSE(angle.valid());
+    EXPECT_TRUE(angle.update(12.4, 25));
+    EXPECT_FALSE(angle.update(-12.45, 25));
+    EXPECT_NEAR(angle.value(), 12.55, 1e-12);
+    // A drive restart folds the position by 2 pi; it must not become 25 - 2 pi of motion.
+    EXPECT_TRUE(angle.update(-12.45 + 2 * std::numbers::pi, 25));
+    EXPECT_DOUBLE_EQ(angle.value(), -12.45 + 2 * std::numbers::pi);
+    EXPECT_FALSE(angle.update(angle.raw() - 1.5, 25));
+    EXPECT_TRUE(angle.update(angle.raw() + 1.6, 25));
+}
+
 TEST(FrequencySweepHardware, IdentificationEnablesOnlySelectedPair) {
     using rmcs_core::hardware::wheel_leg_experiment_available;
     EXPECT_TRUE(wheel_leg_experiment_available(0, false, {true, false}, false, false));
@@ -634,7 +786,8 @@ TEST(FrequencySweepCsv, StrictModeRejectsMissingAndUnsupportedSignals) {
 
 TEST(FrequencySweepCsv, NewProjectOverlaysConstructControllerWithoutHardwareOnEitherSide) {
     const std::string directory = RMCS_BRINGUP_CONFIG_DIR;
-    for (const auto& [project, mode] : {std::pair{"friction", 4}, std::pair{"load", 5}})
+    for (const auto& [project, mode] :
+         {std::pair{"friction", 4}, std::pair{"load", 5}, std::pair{"actuator", 6}})
         for (const std::string side : {"left", "right"}) {
             const std::vector<std::string> arguments{
                 "leg_project_test",

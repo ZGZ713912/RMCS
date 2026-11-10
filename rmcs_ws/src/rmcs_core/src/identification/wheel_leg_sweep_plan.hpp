@@ -58,6 +58,8 @@ public:
         std::array<double, 5> friction_speeds{.01, .025, .05, .1, .2};
         double friction_span_rad = .12;
         double load_hold_s = 12;
+        std::array<double, 2> actuator_probe_torque_nm{4, 4};
+        double actuator_turn_speed_rad_s = 1.5;
     };
     struct Sample {
         std::array<double, 2> q{}, dq{}, ddq{}, probe_torque{};
@@ -73,7 +75,9 @@ public:
         Pose from, to;
         double start, duration;
         int kind; // 0: entry, 1: move/hold, 2: turn, 3: chirp, 4: rotating multisine,
-                  // 6: local probe, 7: continuous knee sweep with independent torque probe
+                  // 6: local probe, 7: continuous knee sweep with independent torque probe,
+                  // 12: common turn with 1 kHz actuator multisine, 13: hold with the same
+                  // multisine
         double amplitude = 0, f0 = 0, f1 = 0;
         bool validation = false;
         int probe_axis = -1, direction = 0;
@@ -114,6 +118,12 @@ public:
             || config_.friction_span_rad / config_.friction_speeds.back() < .6 - 1e-9)
             throw std::invalid_argument(
                 "Crawl speeds must increase and leave a measurable plateau");
+        for (double torque : config_.actuator_probe_torque_nm)
+            if (!std::isfinite(torque) || torque <= 0 || torque > 8)
+                throw std::invalid_argument("Invalid actuator torque-probe amplitude");
+        if (!std::isfinite(config_.actuator_turn_speed_rad_s)
+            || config_.actuator_turn_speed_rad_s < 1 || config_.actuator_turn_speed_rad_s > 3.5)
+            throw std::invalid_argument("Invalid actuator-probe turn speed");
     }
 
     void start(
@@ -234,21 +244,62 @@ public:
                     add(pose, {theta, 40 * rad}, half_period, 11, 0, 0, 0, validation, -1, -1);
                     pose = segments_.back().to;
                 }
+        } else if (mode == 6) {
+            // Drive and plant response above the servo band. Holds see pre-sliding; one-signed
+            // common turns keep Coulomb friction constant, so the response there is linear.
+            const double turn_s = 4 * pi / config_.actuator_turn_speed_rad_s + 1;
+            for (double center : {50.0, 75.0, 100.0}) {
+                if (center * rad - 2 * rad < beta_min || center * rad + 2 * rad > beta_max)
+                    throw std::invalid_argument("Beta range excludes an actuator probe center");
+                add(pose, {theta, center * rad}, 5, 1);
+                pose = segments_.back().to;
+                add(pose, pose, 30, 13);
+                add(pose, pose, 30, 13, 0, 0, 0, true);
+                for (int pass = 0; pass < 6; ++pass) {
+                    const Pose target{pass % 2 ? theta : theta + 4 * pi, pose.beta};
+                    add(pose, target, turn_s, 12, 0, 0, 0, pass >= 4, -1, pass % 2 ? -1 : 1);
+                    pose = target;
+                }
+            }
         } else
             throw std::invalid_argument("Unknown joint sweep mode");
+    }
+
+    // Torque added to the servo every 1 kHz tick in waveforms 12/13. Integer-Hz tones make
+    // every whole second one period; hip and knee use interleaved 1 (mod 4) lines, so second
+    // and third harmonics land on unexcited lines. Schroeder phases, negated for validation.
+    // Waveform 12 keeps the probe off the speed ramps.
+    std::array<double, 2> actuator_probe(double elapsed) const {
+        std::array<double, 2> out{};
+        if (segments_.empty())
+            return out;
+        const auto& s = segments_[index_at(elapsed)];
+        if (s.kind != 12 && s.kind != 13)
+            return out;
+        const double t = elapsed - s.start, ramp = s.kind == 12 ? 1.0 : 0.0;
+        const double envelope =
+            sweep_blend(0, 1, t - ramp, .5).q * sweep_blend(0, 1, s.duration - ramp - t, .5).q;
+        for (std::size_t axis = 0; axis < 2; ++axis)
+            for (int k = 0; k < kActuatorTones; ++k) {
+                const double phase = (s.validation ? 1 : -1) * pi * k * (k + 1) / kActuatorTones;
+                out[axis] += envelope * config_.actuator_probe_torque_nm[axis] / kActuatorTones
+                           * std::sin(2 * pi * actuator_tone_hz(axis, k) * t + phase);
+            }
+        return out;
+    }
+
+    static constexpr int kActuatorTones = 6;
+    static constexpr double actuator_tone_hz(std::size_t axis, int k) {
+        return (axis == 0 ? 5 : 9) + 8 * k;
     }
 
     Sample at(double elapsed) const {
         if (segments_.empty())
             throw std::logic_error("Joint sweep not started");
-        const auto it = std::upper_bound(
-            segments_.begin(), segments_.end(), elapsed,
-            [](double t, const Segment& s) { return t < s.start; });
-        const auto index =
-            it == segments_.begin() ? 0 : static_cast<std::size_t>(it - segments_.begin() - 1);
+        const auto index = index_at(elapsed);
         const auto& s = segments_[index];
         const double t = std::clamp(elapsed - s.start, 0.0, s.duration);
-        auto theta = s.kind == 2 || s.kind == 4
+        auto theta = s.kind == 2 || s.kind == 4 || s.kind == 12
                        ? sweep_turn(s.from.theta, s.to.theta, t, s.duration)
                        : sweep_blend(s.from.theta, s.to.theta, t, s.duration);
         auto beta = sweep_blend(s.from.beta, s.to.beta, t, s.duration);
@@ -354,6 +405,13 @@ public:
     static constexpr double pi = std::numbers::pi, rad = pi / 180;
 
 private:
+    std::size_t index_at(double elapsed) const {
+        const auto it = std::upper_bound(
+            segments_.begin(), segments_.end(), elapsed,
+            [](double t, const Segment& s) { return t < s.start; });
+        return it == segments_.begin() ? 0 : static_cast<std::size_t>(it - segments_.begin() - 1);
+    }
+
     Pose motor_offset(Pose pose, int axis, double offset) const {
         const double delta = geometry_.at(pose.beta).position + (axis == 0 ? -offset : offset);
         const auto beta = geometry_.beta(delta);

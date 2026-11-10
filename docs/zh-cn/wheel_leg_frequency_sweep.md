@@ -49,12 +49,15 @@ ros2 launch rmcs_bringup rmcs.launch.py robot:=wheel-leg-wheels-sweep
 | `wheel-leg-joints-coupled-sweep` | 髋膝局部耦合激励与整腿旋转验证 | 260 s |
 | `wheel-leg-joints-friction-sweep` | 逐轴正反向起动、低速爬行与换向 | 1196 s |
 | `wheel-leg-joints-load-sweep` | 装机负载双向保持与两档慢速开合 | 753 s |
+| `wheel-leg-joints-actuator-sweep` | β=50/75/100° 保持及恒速整腿转动上的 1 kHz 执行器力矩多正弦 | 约 368.8 s |
 
 例如 `ros2 launch rmcs_bringup rmcs.launch.py robot:=wheel-leg-joints-knee-sweep`。
-上述三个 YAML 均为完整独立配置，包含组件、硬件、控制和 CSV 参数；launch 只加载所选文件。
+turn/knee/coupled 三个 YAML 均为完整独立配置，包含组件、硬件、控制和 CSV 参数；launch 只加载所选文件。
 直接在所选 YAML 的 `frequency_sweep.ros__parameters.side: left/right` 选择侧别，
 在同一文件设置 `joint_fixture: horizontal/vertical`。不再继承 `wheel-leg-joints-sweep.yaml`。
-旧名称 `wheel-leg-joints-sweep` 保留为项目 2 的独立入口；静摩擦/静态负载入口的加载方式不受此次调整影响。
+旧名称 `wheel-leg-joints-sweep` 保留为项目 2 的独立入口。
+摩擦、负载、执行器三个入口是叠加文件：launch 先加载 `wheel-leg-joints-sweep.yaml`，再加载所选文件，
+侧别、装夹及未覆盖的控制参数在前者设置。
 
 双中立即运行所选项目，其他有效档位零力矩待机，双下失能复位，丢控立即关闭。
 完成后保持零力矩，必须双下复位再双中才可重新运行；仅切换其他档位不能解除完成锁存。
@@ -107,8 +110,10 @@ ros2 launch rmcs_bringup rmcs.launch.py robot:=wheel-leg-wheels-sweep
 ## 气簧稳态误差补偿（关节入口）
 
 关节入口新增有界位置误差积分力矩，叠加在原级联控制与探针之后，最终仍限幅 40 Nm。
-`joint_load_ki=[20,20]` Nm/(rad·s)、`joint_load_limit_nm=[16,16]` Nm、
+`joint_load_ki=[20,20]` Nm/(rad·s)、`joint_load_limit_nm=[24,24]` Nm、
 `joint_load_rate_nm_s=[4,4]` Nm/s，均按髋/膝顺序配置；将 ki 设为零可关闭对应轴积分。
+原上限 16 Nm 在 2026-11-10 左腿水平数据中有 21%–63% 的采样饱和；膝慢速开合单向约需 21–27 Nm，
+因此改为 24 Nm，仍低于 40 Nm 总限幅。
 这不是经过辨识的气簧前馈表，也不保证在现有力矩能力下达到 40°。
 总力矩已饱和且误差继续推向饱和方向时冻结积分，速度目标限幅时只允许卸载已有积分。
 双中、双下、丢控、反馈无效、模式切换和完成均清除积分；异常控制间隔也清零。
@@ -122,7 +127,7 @@ ros2 launch rmcs_bringup rmcs.launch.py robot:=wheel-leg-wheels-sweep
 CSV 新增每轴 `load_compensation_model`（模型坐标 Nm），以及 `actual_beta_min/max`（rad）
 和 `actual_beta_reached_40`（实际 FK β 在 39°–41°出现过）。这些统计每次开始/复位清除，
 完成时输出实际覆盖日志；覆盖标志不代表有足够有效、未饱和、连续运动数据。
-原三个关节项目的激励版本为 7，新增摩擦和负载项目为 8。离线辨识应使用实际反馈总力矩，
+原三个关节项目的激励版本为 7，新增摩擦和负载项目为 8，执行器项目为 9。离线辨识应使用实际反馈总力矩，
 保留补偿列，不能只用原 PD 公式重建输入，也不能再从输入总力矩中扣一次积分补偿。
 
 ## 低速摩擦和装机负载项目（revision 8）
@@ -198,6 +203,45 @@ python3 .script/identification/analyze_leg_characterization.py \
 报告中的 `accepted` 仅表示本项目的数据和验证覆盖，始终保留 `runtime_admissible=false`、`real2sim_ready=false`。
 参数进入新模型前仍须做同参考闭环连续回放和独立台架验证；本入口不修改 URDF/USD 或训练参数。
 
+## 执行器高频响应项目（revision 9）
+
+`wheel-leg-joints-actuator-sweep`（`joint_mode: 6`）补测伺服带宽以上的驱动与机构响应。
+2026-11-10 左腿水平数据表明（分析见 `.codex/report/leg_id_horizontal_gap_20261110/REPORT.md`）：
+
+- DM 反馈力矩相对编码命令约滞后 8–10 ms，20 Hz 幅值比约 0.55–0.66，2 Hz 以上不能代表输出力矩；
+  加速度与编码命令在 0–3 ms 内对齐，高频分析应以 `tau_frame_api` 为输入。
+- DM 速度反馈相对位置差分近似 τ≈5 ms 一阶滤波，20 Hz 约 −33°、30 Hz 约 −45°。
+  部署 PD 和本级联速度环都使用这一速度。
+- 原项目的力矩探针 ≤1 Nm、≤9.13 Hz，且多数被摩擦淹没；
+  实车腿部抖动集中在约 20 Hz，原数据无法辨识这一频段的惯量、延迟和滤波。
+
+序列：共同 5 s 进入 β=`beta_min_deg`，再依次在 β=50/75/100°执行
+5 s 移动、30 s 训练保持和 30 s 验证保持（`waveform=13`），
+然后整腿 4π 往返六次（`waveform=12`，方向交替），第 0–3 次训练、第 4–5 次验证。
+转速为 `joint_actuator_turn_speed_rad_s`（默认 1.5 rad/s，允许 1–3.5），每次 4π/v+1 s；
+总时长 5+3×(65+6×9.38)≈368.8 s。中心 ±2° 超出 `beta_min_deg/beta_max_deg` 时构造失败。
+
+- 探针在每个 1 kHz 控制周期求值（不是 200 Hz 参考），加在级联输出之后、最终 ±40 Nm 限幅之前。
+  髋 5/13/21/29/37/45 Hz，膝 9/17/25/33/41/49 Hz，单频幅值为上限的 1/6。
+  整数 Hz 使每整秒为整周期；两轴谱线交错，二、三次谐波落在未激励谱线上，可用于检查非线性。
+  Schroeder 相位 ∓πk(k+1)/6，训练取负、验证取正，峰值约为上限的 0.58。
+- `waveform=13` 首尾 0.5 s C2 包络；`waveform=12` 避开 1 s 加减速段，只在恒速平台加探针。
+  保持段处于预滑动摩擦区；恒速转动段库仑摩擦单向，响应近似线性，主要用于拟合。
+- 默认 `joint_actuator_probe_torque_nm: [4, 2]`（髋/膝，模型坐标，允许 (0, 8]），
+  并把膝 `joint_velocity_kp` 由 4 降到 2 Nm·s/rad（等效 PD 160/4 → 80/2），髋不变。
+  按纯惯量计入约 1.5 ms 反馈时延、1 ms 执行时延、1 kHz 零阶保持和 DM 速度滤波，
+  膝 J≈0.02 kg·m² 时 160/4 仅约 6° 相位裕度、1.6 dB 增益裕度，
+  −180° 在 32.5 Hz，位于探针带内（旧数据 θ≈491° 处约 40 Hz 振铃即由此产生）；80/2 约为 25°/7.6 dB。
+  膝 4 Nm 探针在 160/4 下估计峰值速度 1.9–3.5 rad/s，超过转速会使摩擦换向；2 Nm、80/2 约 0.6–1.0 rad/s。
+- 代价：膝刚度减半，转动换向时膝跟踪误差约为 160/4 的两倍（160/4 实测换向 p99 0.054–0.069 rad）。
+  如需增大膝探针，应先在保持段确认无持续振铃。
+
+分析：输入 u 用模型符号转换后的 `tau_frame_api`，输出用新反馈帧 `model_angle` 的差分，
+不用 DM `velocity` 或反馈 `torque`。按完整段计算谱，训练/验证按段划分；两轴同时激励但谱线不同，
+可直接得到 2×2 频响矩阵，用于拟合惯量矩阵、执行器延迟及 DM 速度滤波，并核对仿真 armature。
+DM8009 力矩常数随温度变化，大幅激励前后检查 `temperature_rotor`，不同温度的数据分开拟合。
+`analyze_joint_sweep.py` 尚未支持 revision 9。
+
 ## 轨迹和探测
 
 - 模式 1：先用 5 s 平滑过渡到 β=70°；以进入时整腿角为零，
@@ -238,7 +282,17 @@ python3 .script/identification/analyze_leg_characterization.py \
   真实限位从 CSV 里读：`reference` 还在走、`model_angle` 停住的那一点就是该侧的角度限位；
   β 超出 FK 表（30°–120°）时为 NaN，原始六电机 `angle` 始终有效。
 
-连续角由每个新反馈帧的相位差累加，初始髋膝分支按已装配 CAD 闭链选择。
+连续角由每个新反馈帧的角度差累加。DM MIT 位置为 ±P_MAX 内 16 位编码，
+一次回绕跳变 2·P_MAX（默认 25 rad），不是 2π；电机输出 `angle_wrap_span` 给出该值，
+主机按其取余展开。旧版按 2π 展开，每次回绕留下 8π−25≈0.133 rad 错误，
+2026-11-10 整腿转动数据中髋/膝各回绕 22–132 次，并在错误阶跃处激起 18/40 Hz 振荡。
+单帧变化超过 π/2 视为跳变：重新锚定，`diagnostic_flags` 置位 5；运行中发生时当周期按驱动故障停止，
+随后按当前档位重新开始。连续角和膝分支属于传感器状态，双下不清除。
+驱动上电时读数为单圈值（模 2π），之后在 ±P_MAX 内计数。进程启动或 respawn 时以当时读数锚定，
+只有关节距驱动上电角不超过 P_MAX 才正确，否则留下 25 rad 的整数倍，
+按 2π 周期折算后为 0.133 rad 的整数倍，不触发跳变检测；整腿 4π 转动（12.57 rad）可能越过此界。
+因此在参考姿态给驱动上电后再启动 RMCS；转动项目中途进程 respawn 或驱动掉电时，丢弃之后的数据并重新上电。
+初始髋膝分支按已装配 CAD 闭链选择：膝相对髋取最接近 β=70° 的 2π 分支。
 主机模型坐标为 `q_model = model_sign * q_motor + model_offset`；
 `q_knee = q_hip + g_side(β)`。四关节标定顺序是 LH/LK/RH/RK，
 硬件 `dm_*` 参数顺序是 LH/RH/LK/RK。
@@ -358,12 +412,13 @@ CSV 的 `host/joint_control_law` 为 1 时表示级联；为 0 时表示单环�
 | `sweep/state` | 0 初始化、1 双下关闭、2 待机、3 扫描、4 本轮完成、5 历史中断状态、6 当前输入无效 |
 | `sweep/stop_reason` | 0 无、1 双下、2 丢控/UNKNOWN、3 无效档、4 双中结束、5 切换模式、6 正常完成、7 反馈超时、8 非有限数据、9 驱动故障、10 实际使能丢失/未确认 |
 | `sweep/experiment`, `side`, `mode`, `run_id` | 1 轮子/2 关节/3 端点；侧别 -1/0/1=轮子/左/右；扫描模式；单进程递增运行号 |
-| `stage`, `waveform`, `validation` | 轨迹段、波形及训练/验证分组。关节波形 0 准备/1 平移或保持/2 整周/3 扫频/4 旋转多正弦/5 探测/6 局部多正弦与力矩探针/7 连续开合与膝力矩探针 |
-| `excitation_revision`, `stage_elapsed_s`, `stage_duration_s` | 关节动态版本 7、摩擦/装机负载版本 8、轮子高速版本 5、轮子 real2sim 版本 6；3/4 为历史关节版本。记录当前段参考时间及完整段时长，用于剔除中断片段 |
+| `stage`, `waveform`, `validation` | 轨迹段、波形及训练/验证分组。关节波形 0 准备/1 平移或保持/2 整周/3 扫频/4 旋转多正弦/5 探测/6 局部多正弦与力矩探针/7 连续开合与膝力矩探针/8 起动试验/9 低速爬行/10 负载保持/11 全域慢速开合/12 恒速转动加执行器探针/13 保持加执行器探针 |
+| `excitation_revision`, `stage_elapsed_s`, `stage_duration_s` | 关节动态版本 7、摩擦/装机负载版本 8、执行器高频版本 9、轮子高速版本 5、轮子 real2sim 版本 6；3/4 为历史关节版本。记录当前段参考时间及完整段时长，用于剔除中断片段 |
 | `enable_request`, `identification/enable_requested` | 控制器请求与硬件门控后的请求；均不代替实际 DM `status_code` |
 | `drives_ready`, `reference_active`, `completed` | 实际启停组合是否就绪、PD 是否活动、上一次扫描是否正常完成 |
 | `feedback_diagnostic` | 全六电机和 IMU 的诊断原因，沿用 stop_reason 编号；不会阻止活动电机的扫描 |
-| 每电机 `angle`, `velocity`, `torque` | 原有驱动 API 坐标；反馈力矩来自驱动电流估计，不是独立力矩传感器 |
+| 每电机 `angle`, `velocity`, `torque` | 原有驱动 API 坐标；反馈力矩来自驱动电流估计，不是独立力矩传感器。速度约有 5 ms、反馈力矩约有 8–10 ms 驱动内部滤波 |
+| 关节 `angle_wrap_span` | DM 位置回绕跨度 2·P_MAX（rad），主机按此展开连续角 |
 | `model_angle`, `model_velocity`, `model_acceleration` | 连续模型坐标及导数；轮子保持轮轴坐标 |
 | `reference*`, `tracking_error` | 关节为位置参考及导数；轮子使用 `reference_velocity`，误差单位 rad/s |
 | `torque_preclip`, `control_torque`, `saturated` | API 坐标限幅前命令、限幅后命令及标志；非活动轴为零 |
@@ -373,19 +428,19 @@ CSV 的 `host/joint_control_law` 为 1 时表示级联；为 0 时表示单环�
 | `feedback_sequence`, `feedback_steady_ns` | 新反馈帧序号及主机接收时间 |
 | `control_steady_ns`, `control_end_steady_ns`, `control_dt_s`, `scheduled_steady_ns` | 控制实际起止时刻、实际间隔及执行器计划时刻 |
 | `reference_sequence`, `reference_elapsed_s`, `run_elapsed_s` | 200 Hz 参考更新序号、参考采样时间和实际运行时间 |
-| `diagnostic_flags` | 位 0 绝对角、1 速度、2 加速度、3 跟踪误差、4 β 超范围/无效；只诊断 |
+| `diagnostic_flags` | 位 0 绝对角、1 速度、2 加速度、3 跟踪误差、4 β 超范围/无效、5 本帧锚定连续角（首帧或跳变）；位 0–4 只诊断，所选侧的跳变锚定使运行按驱动故障停止 |
 | `estimated_stopping_distance` | `dq²/(2*diagnostic_braking_rad_s2)`，只作诊断估计 |
 | `probe/{low,high}/result` | 1 = 目标端点已到达（0 未到达）；保留到达时的连续模型膝角（`model_angle`）及 FK β；原始驱动角见六电机 `angle` 列 |
 
 另记录 DM 实际状态/故障、可用温度、IMU 姿态/角速度/加速度及各自时间戳。
 提交时间不代表 CAN 线上发送时刻或电机执行时刻，命令及反馈力矩也不能代替外部标定。
-重回双下会清除轨迹、参考、连续角历史和探测窗口，保留 `run_id` 作为日志编号。
+重回双下会清除轨迹、参考和探测窗口，保留 `run_id` 作为日志编号；关节连续角与膝分支不清除（见上文）。
 故障/丢控恢复后按当前档位重新开始，但 real2sim 已完成锁存不会被故障/丢控解除。
 real2sim 完成后需先双中或双下才能再次启动；其他入口保持扫描档会开始下一轮。双中为使能、零输出待机。
 
 ## 阻尼、延迟与 PD 候选
 
-分析器支持关节 revision 3/4/7；v7 拟合必须包含所选侧两轴的补偿力矩及编码命令时间列，
+分析器支持关节 revision 3/4/7，尚不支持 revision 9；v7 拟合必须包含所选侧两轴的补偿力矩及编码命令时间列，
 未知版本或缺失 v7 来源字段明确拒绝。动力学输入为模型符号转换后的反馈总力矩，
 补偿是已知控制器分量，不从总反馈力矩中重复扣除。审计通过不等于模型通过。
 报告增加控制间隔/执行器计数连续性、5°角度覆盖、近零速度占比、静止时力矩增长、
@@ -462,3 +517,7 @@ colcon test-result --test-result-base build/rmcs_core --verbose
 双下关闭、活动反馈恢复，以及关节/IMU 无效时轮子发送侧仍通过非零命令。
 轮子测试保持正式 YAML 的 3 s 基线段，越过该段后检查大于 0.05 Nm 的命令和发送字段。
 这些结果均为内存反馈离线验证，不代表已经部署或完成实车运动验证。
+
+2026-11-10 revision 9：两包构建通过，`colcon test-result` 57 个用例、0 失败。
+新增覆盖执行器探针谱线/包络/加减速段为零、非法幅值与转速、25 rad 回绕精确展开、
+非物理跳变重新锚定，以及执行器叠加 YAML 在左右两侧的插件构造。尚未实车采集 revision 9。

@@ -37,6 +37,7 @@
 #include "hardware/device/supercap.hpp"
 #include "hardware/device/wheel_leg_sensor_snapshot.hpp"
 #include "hardware/util/wheel_leg_drive.hpp"
+#include "hardware/util/wheel_leg_latency_gate.hpp"
 
 namespace rmcs_core::hardware {
 
@@ -223,6 +224,8 @@ private:
             status.register_output(
                 "/wheel_leg/latency/trace_dropped", trace_dropped_, std::uint64_t{0});
             status.register_output("/wheel_leg/latency/trace_failed", trace_failed_, false);
+            status.register_output(
+                "/wheel_leg/latency/software_permitted", latency_software_permitted_, false);
             command.register_input("/wheel_leg/latency/stage", latency_stage_, false);
             command.register_input("/wheel_leg/latency/axis", latency_axis_, false);
             command.register_input("/wheel_leg/latency/active", latency_active_, false);
@@ -231,6 +234,9 @@ private:
             command.register_input("/wheel_leg/latency/control_end_steady_ns", latency_end_, false);
             command.register_input("/wheel_leg/latency/probe_nm", latency_probe_, false);
             command.register_input("/wheel_leg/latency/saturated", latency_saturated_, false);
+            command.register_input("/wheel_leg/latency/software_enable", latency_software_, false);
+            command.register_input(
+                "/wheel_leg/latency/software_deadline_ns", latency_deadline_, false);
             command.register_input(
                 "/wheel_leg/rl/latency/pd_action_seq", latency_pd_action_, false);
             command.register_input("/wheel_leg/rl/latency/pd_start_ns", latency_pd_start_, false);
@@ -250,6 +256,9 @@ private:
                     timeout * 1e3);
             configure_motors(status);
             const auto trace_path = status.get_parameter_or<std::string>("latency_trace_path", "");
+            latency_software_control_ = status.get_parameter_or("latency_software_control", false);
+            if (latency_software_control_ && trace_path.empty())
+                throw std::invalid_argument("Software latency control requires an event trace");
             if (!trace_path.empty())
                 latency_trace_ = std::make_unique<device::ActuatorLatencyTrace>(trace_path);
             auto options = librmcs::board::AdvancedOptions{};
@@ -264,6 +273,8 @@ private:
                 *trace_dropped_ = latency_trace_->dropped();
                 *trace_failed_ = latency_trace_->failed();
             }
+            *latency_software_permitted_ =
+                latency_software_snapshot_.load(std::memory_order_relaxed);
             update_motor_status();
             gimbal_yaw_motor_.update_status();
             *yaw_feedback_output_ =
@@ -339,15 +350,32 @@ private:
             const bool joint_identification = selected >= 0 && selected < 2;
             const bool wheel_identification =
                 identification_wheels_.ready() && *identification_wheels_;
+            const bool latency_wheel = wheel_identification && latency_axis_.ready()
+                                    && *latency_axis_ >= 4 && *latency_axis_ < 6;
+            const bool wheels_available =
+                latency_wheel
+                    ? wheel_leg_feedback_available(now_ns, motor_last_ns_[*latency_axis_ - 4])
+                    : wheel_leg_feedback_available(now_ns, motor_last_ns_[0], motor_last_ns_[1]);
             const bool experiment_available = wheel_leg_experiment_available(
                 selected, wheel_identification, {pairs[0].available, pairs[1].available},
-                wheel_leg_feedback_available(now_ns, motor_last_ns_[0], motor_last_ns_[1]),
-                available);
-            const bool requested = !status_.gimbal_only_ && *enable_request_ && dr16_fresh()
+                wheels_available, available);
+            const auto command_now = static_cast<std::uint64_t>(now_ns());
+            const bool software_allowed = latency_software_gate_.update(
+                latency_software_control_,
+                latency_trace_ && !latency_trace_->failed() && latency_trace_->dropped() == 0,
+                latency_software_.ready() && *latency_software_, command_now,
+                latency_end_.ready() ? *latency_end_ : 0,
+                latency_deadline_.ready() ? *latency_deadline_ : 0,
+                latency_axis_.ready() ? *latency_axis_ : -1, selected, wheel_identification);
+            const bool requested = !status_.gimbal_only_ && *enable_request_
+                                && (latency_software_control_ ? software_allowed : dr16_fresh())
                                 && experiment_available && !both_down;
             requested_snapshot_.store(requested, std::memory_order_relaxed);
+            latency_software_snapshot_.store(
+                requested && software_allowed, std::memory_order_relaxed);
             // Same drive gate as the legs, minus leg feedback availability (own board, own CAN).
-            const bool gimbal_requested = *enable_request_ && dr16_fresh() && !both_down;
+            const bool gimbal_requested =
+                !latency_software_control_ && *enable_request_ && dr16_fresh() && !both_down;
             gimbal_drive_requested_.store(gimbal_requested, std::memory_order::relaxed);
             const auto requests =
                 wheel_leg_experiment_requests(requested, selected, wheel_identification);
@@ -955,6 +983,12 @@ private:
         OutputInterface<bool> trace_failed_;
         InputInterface<int> latency_stage_, latency_axis_;
         InputInterface<bool> latency_active_, latency_saturated_;
+        InputInterface<bool> latency_software_;
+        OutputInterface<bool> latency_software_permitted_;
+        std::atomic<bool> latency_software_snapshot_{false};
+        InputInterface<std::uint64_t> latency_deadline_;
+        bool latency_software_control_ = false;
+        WheelLegLatencyGate latency_software_gate_;
         InputInterface<std::uint64_t> latency_run_, latency_start_, latency_end_;
         InputInterface<double> latency_probe_;
         InputInterface<std::size_t> latency_pd_action_;

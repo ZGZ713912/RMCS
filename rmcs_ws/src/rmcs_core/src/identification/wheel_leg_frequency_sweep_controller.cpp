@@ -17,6 +17,7 @@
 
 #include "controller/pid/position_velocity_p.hpp"
 #include "identification/wheel_leg_breakaway_probe.hpp"
+#include "identification/wheel_leg_encoder_unwrap.hpp"
 #include "identification/wheel_leg_identification_axes.hpp"
 #include "identification/wheel_leg_limit_probe.hpp"
 #include "identification/wheel_leg_load_compensation.hpp"
@@ -44,8 +45,8 @@ public:
         load_parameters();
         if (kind_ == 2
             && (get_parameter("joint_mode").as_int() < 1
-                || get_parameter("joint_mode").as_int() > 5))
-            throw std::invalid_argument("joint_mode must be 1--5");
+                || get_parameter("joint_mode").as_int() > 6))
+            throw std::invalid_argument("joint_mode must be 1--6");
         register_input("/predefined/update_rate", update_rate_);
         register_input("/predefined/update_count", tick_);
         register_input("/predefined/timestamp", scheduled_time_);
@@ -101,6 +102,7 @@ public:
             "/wheel_leg/sweep/excitation_revision", excitation_revision_,
             kind_ == 1 && get_parameter_or("wheel_real2sim", false)   ? 6
             : kind_ == 1 && wheel_top_speed_ > 0                      ? 5
+            : kind_ == 2 && get_parameter("joint_mode").as_int() == 6 ? 9
             : kind_ == 2 && get_parameter("joint_mode").as_int() >= 4 ? 8
             : kind_ == 2                                              ? 7
                                                                       : 4);
@@ -173,6 +175,7 @@ public:
             register_output(out + "/diagnostic_flags", diagnostic_[i], std::uint32_t{0});
             if (i < 4) {
                 register_output(out + "/model_sign", model_sign_output_[i], model_sign_[i]);
+                register_input(motor + "/angle_wrap_span", angle_wrap_span_[i]);
                 register_input(motor + "/status_code", status_[i]);
                 register_input(motor + "/fault_code", fault_[i]);
             }
@@ -223,6 +226,9 @@ public:
         // The executor sets this after before_updating(), before the first tick.
         if (*update_rate_ != 1000.0)
             throw std::invalid_argument("Frequency sweep requires a 1000 Hz executor");
+        for (const auto& span : angle_wrap_span_)
+            if (!std::isfinite(*span) || *span <= std::numbers::pi)
+                throw std::invalid_argument("Joint angle_wrap_span must be finite and exceed pi");
         const auto now_ns = steady_ns();
         const bool both_down =
             *left_ == rmcs_msgs::Switch::DOWN && *right_ == rmcs_msgs::Switch::DOWN;
@@ -257,12 +263,12 @@ public:
             session_.update(now, *remote_fresh_, *left_, *right_, control_feedback_issue(now_ns));
         if (session_.state == SweepState::kResetReady) {
             reference_ = {};
-            have_phase_.fill(false);
-            pair_aligned_.fill(false);
+            // The encoder unwrap and knee branch are sensor state, not control state: the raw
+            // angle is ambiguous modulo the wrap span, so a cleared wrap count is not recoverable.
             last_sequence_.fill(0);
             last_feedback_ns_.fill(0);
-            previous_phase_.fill(0);
             previous_velocity_.fill(0);
+            relocked_.fill(false);
             *stage_ = -1;
             *theta_ref_ = *beta_ref_ = nan;
             *beta_ref_valid_ = false;
@@ -301,7 +307,8 @@ public:
                     get_logger(),
                     "Joint excitation-v%d mode=%d duration=%.1f s, control=%s "
                     "effective PD hip=%.1f/%.2f knee=%.1f/%.2f; "
-                    "fast plateau=%.3f rad/s (%.2f s/rev), torque probes in waveform=3/6/7.",
+                    "fast plateau=%.3f rad/s (%.2f s/rev), torque probes in waveform=3/6/7 "
+                    "(200 Hz) and 12/13 (1 kHz).",
                     *excitation_revision_, session_.mode, joint_plan_->duration(),
                     cascade_pp_ ? "cascade_pp" : "pd", kp_[0], kd_[0], kp_[1], kd_[1],
                     2 * std::numbers::pi / fast_turn_period_, fast_turn_period_);
@@ -668,6 +675,11 @@ private:
                 }
                 if (mode == 5)
                     plan_config.load_hold_s = get_parameter("joint_load_hold_s").as_double();
+                if (mode == 6) {
+                    copy("joint_actuator_probe_torque_nm", plan_config.actuator_probe_torque_nm);
+                    plan_config.actuator_turn_speed_rad_s =
+                        get_parameter("joint_actuator_turn_speed_rad_s").as_double();
+                }
                 fast_turn_period_ = plan_config.fast_turn_period_s =
                     get_parameter("joint_fast_turn_period_s").as_double();
             }
@@ -734,6 +746,9 @@ private:
             if (!std::isfinite(*model_q_[i]) || !std::isfinite(*velocity_[i])
                 || !std::isfinite(*max_torque_[i]) || *max_torque_[i] <= 0)
                 return SweepStop::kNonfinite;
+            // A re-anchored angle may differ from the planned one; restart from the new pose.
+            if (i < 4 && relocked_[i])
+                return SweepStop::kDriveFault;
         }
         return SweepStop::kNone;
     }
@@ -749,26 +764,43 @@ private:
 
     void update_feedback() {
         for (std::size_t i = 0; i < 6; ++i) {
-            const double phase =
-                i < 4 ? model_sign_[i] * (*angle_[i]) + model_offset_[i] : *angle_[i];
             const double speed = i < 4 ? model_sign_[i] * (*velocity_[i]) : *velocity_[i];
             *model_dq_[i] = speed;
             double acceleration = *model_ddq_[i];
+            bool anchored = false;
+            if (i < 4)
+                relocked_[i] = false;
             if (*feedback_sequence_[i] != last_sequence_[i]) {
-                if (i < 4 && have_phase_[i] && std::isfinite(phase))
-                    *model_q_[i] +=
-                        std::remainder(phase - previous_phase_[i], 2 * std::numbers::pi);
-                else
-                    *model_q_[i] = phase;
+                if (i >= 4)
+                    *model_q_[i] = *angle_[i];
+                else if (!std::isfinite(*angle_[i]))
+                    *model_q_[i] = nan; // Keep the unwrap state for the next valid frame.
+                else {
+                    const bool tracked = encoder_[i].valid();
+                    const double previous_raw = encoder_[i].raw();
+                    anchored = encoder_[i].update(*angle_[i], *angle_wrap_span_[i]);
+                    if (anchored)
+                        pair_aligned_[i / 2] = false;
+                    if (anchored && tracked) {
+                        relocked_[i] = true;
+                        RCLCPP_WARN(
+                            get_logger(),
+                            "%s raw angle jumped %.4f -> %.4f rad (wrap span %.4f): continuous "
+                            "angle re-anchored to the raw value, knee branch re-aligned, an "
+                            "active run restarts. The raw value is exact only within half a "
+                            "span of the drive power-on angle.",
+                            kAxisNames[i], previous_raw, *angle_[i], *angle_wrap_span_[i]);
+                    }
+                    *model_q_[i] =
+                        model_sign_[i] * encoder_[i].value() + model_offset_[i] + branch_[i];
+                }
                 if (last_feedback_ns_[i] && *feedback_ns_[i] > last_feedback_ns_[i])
                     acceleration =
                         (speed - previous_velocity_[i])
                         / (static_cast<double>(*feedback_ns_[i] - last_feedback_ns_[i]) * 1e-9);
-                previous_phase_[i] = phase;
                 previous_velocity_[i] = speed;
                 last_feedback_ns_[i] = *feedback_ns_[i];
                 last_sequence_[i] = *feedback_sequence_[i];
-                have_phase_[i] = std::isfinite(phase);
             }
             *model_ddq_[i] = acceleration;
             *stopping_distance_[i] = speed * speed / (2 * diagnostic_braking_);
@@ -777,15 +809,19 @@ private:
             *diagnostic_[i] = (std::abs(*model_q_[i]) > diagnostic_angle_ ? 1u : 0u)
                             | (std::abs(speed) > diagnostic_speed_ ? 2u : 0u)
                             | (std::abs(acceleration) > diagnostic_acceleration_ ? 4u : 0u)
-                            | (std::abs(e) > diagnostic_error_ ? 8u : 0u);
+                            | (std::abs(e) > diagnostic_error_ ? 8u : 0u)
+                            | (anchored ? 32u : 0u);
         }
         for (std::size_t side = 0; side < 2; ++side) {
             const auto h = 2 * side, k = h + 1;
-            if (!pair_aligned_[side] && have_phase_[h] && have_phase_[k]) {
-                const double expected =
-                    *model_q_[h] + geometry_[side].at(70 * PairGeometry::rad).position;
-                *model_q_[k] =
-                    expected + std::remainder(*model_q_[k] - expected, 2 * std::numbers::pi);
+            if (!pair_aligned_[side] && std::isfinite(*model_q_[h])
+                && std::isfinite(*model_q_[k])) {
+                // Pick the knee 2 pi branch nearest beta = 70 deg; it persists with the unwrap.
+                const double offset = *model_q_[k] - *model_q_[h]
+                                    - geometry_[side].at(70 * PairGeometry::rad).position;
+                const double shift = std::remainder(offset, 2 * std::numbers::pi) - offset;
+                branch_[k] += shift;
+                *model_q_[k] += shift;
                 pair_aligned_[side] = true;
             }
             const auto beta = geometry_[side].beta(*model_q_[k] - *model_q_[h]);
@@ -839,13 +875,17 @@ private:
                                      : reference_.theta;
             *beta_ref_ = reference_.beta;
             *beta_ref_valid_ = reference_.beta_valid;
+            // Evaluated every tick: a 200 Hz hold would image the 49 Hz tone at 151 Hz.
+            const auto actuator =
+                kind_ == 2 ? joint_plan_->actuator_probe(*run_elapsed_) : std::array<double, 2>{};
             for (std::size_t i = 0; i < 2; ++i) {
                 const auto axis = static_cast<std::size_t>(2 * side_) + i;
                 *reference_q_[axis] = reference_.q[i];
                 *reference_dq_[axis] = reference_.dq[i];
                 *reference_ddq_[axis] = reference_.ddq[i];
                 *error_[axis] = reference_.q[i] - *model_q_[axis];
-                *probe_torque_[axis] = reference_.probe_torque[i];
+                const double probe = reference_.probe_torque[i] + actuator[i];
+                *probe_torque_[axis] = probe;
                 double model_effort;
                 if (cascade_pp_) {
                     const auto& gains = cascade_gains_[i];
@@ -857,11 +897,10 @@ private:
                         > gains.velocity_limit;
                     model_effort = controller::pid::position_velocity_p_effort(
                                        gains, *velocity_target_[axis], *model_dq_[axis])
-                                 + reference_.probe_torque[i];
+                                 + probe;
                 } else {
                     model_effort = kp_[i] * (*error_[axis])
-                                 + kd_[i] * (reference_.dq[i] - *model_dq_[axis])
-                                 + reference_.probe_torque[i];
+                                 + kd_[i] * (reference_.dq[i] - *model_dq_[axis]) + probe;
                 }
                 const double cap = std::min(torque_cap_[i], *max_torque_[axis]);
                 if (kind_ == 2) {
@@ -913,6 +952,7 @@ private:
     std::array<InputInterface<double>, 6> angle_, velocity_, feedback_torque_, max_torque_;
     std::array<InputInterface<std::uint64_t>, 6> feedback_ns_, feedback_sequence_;
     std::array<InputInterface<int>, 4> status_, fault_;
+    std::array<InputInterface<double>, 4> angle_wrap_span_;
     OutputInterface<bool> enable_, clear_, wheel_only_, completed_, drives_ready_output_,
         reference_active_, validation_, beta_ref_valid_, guards_enabled_;
     OutputInterface<int> selected_side_, experiment_output_, side_output_, state_, mode_, stage_,
@@ -967,8 +1007,10 @@ private:
     double diagnostic_braking_ = 0;
     double fast_turn_period_ = 2;
     double wheel_top_speed_ = 0;
-    std::array<double, 6> previous_phase_{}, previous_velocity_{};
-    std::array<bool, 6> have_phase_{};
+    std::array<double, 6> previous_velocity_{};
+    std::array<WheelLegEncoderUnwrap, 4> encoder_;
+    std::array<double, 4> branch_{};
+    std::array<bool, 4> relocked_{};
     std::array<bool, 2> pair_aligned_{};
     std::array<std::uint64_t, 6> last_sequence_{}, last_feedback_ns_{};
     std::uint64_t last_control_ns_ = 0;

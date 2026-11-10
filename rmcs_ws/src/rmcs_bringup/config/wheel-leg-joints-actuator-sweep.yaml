@@ -1,0 +1,13 @@
+frequency_sweep:
+  ros__parameters:
+    joint_mode: 6
+    # [hip, knee] model-coordinate bound, added every 1 kHz tick: six tones (hip 5--45 Hz,
+    # knee 9--49 Hz) of bound/6 each; their Schroeder phases peak near 0.58 x bound.
+    joint_actuator_probe_torque_nm: [4.0, 2.0]
+    joint_actuator_turn_speed_rad_s: 1.5
+    # Knee damping 4 -> 2 Nm s/rad (stiffness 160 -> 80 Nm/rad). With the ~5 ms DM velocity
+    # filter, 4 puts the knee loop near -180 deg at 30--35 Hz, inside the probe band.
+    joint_velocity_kp: [4.0, 2.0]
+value_collector:
+  ros__parameters:
+    csv_path: "/tmp/wheel_leg_joints_actuator_<timestamp>.csv"

@@ -2,6 +2,7 @@
 """Offline latency recovery, trace integrity, holdout and deployment pairing tests."""
 
 import csv
+import ast
 import json
 import os
 from pathlib import Path
@@ -9,9 +10,11 @@ import tempfile
 import unittest
 
 import numpy as np
+import yaml
 
 from analyze_actuator_latency import DTYPE, analyze, axis_result, deployment_result, identify, read_events, response
 from prepare_actuator_latency import prepare
+from capture_actuator_latency import REMOTE_CAPTURE
 
 
 def truth_response(command_t, command, sample_t, delay, lag):
@@ -198,6 +201,65 @@ class LatencyAnalysisTest(unittest.TestCase):
         self.assertAlmostEqual(result["latency_ms"]["frame_to_first_pd"]["p50"], 5.1)
         self.assertAlmostEqual(result["first_pd_to_first_host_frame_assembly_ms"]["left_hip_joint"]["p50"], .1)
         self.assertAlmostEqual(result["first_pd_to_first_host_frame_assembly_ms"]["left_knee_joint"]["p50"], 6.)
+
+    def test_software_capture_separates_local_archive_and_remote_paths(self):
+        root = Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory() as directory:
+            capture = Path(directory) / "capture"
+            manifest, command = prepare(root, capture, software_start=True, torque_limit=.75,
+                                        runtime_output="/root/latency/test-001")
+            config = yaml.safe_load((capture / "parameters.yaml").read_text())
+            self.assertTrue(config["wheel_leg"]["ros__parameters"]["latency_software_control"])
+            self.assertEqual(config["latency_probe"]["ros__parameters"]["start_mode"], "software")
+            self.assertEqual(config["value_collector"]["ros__parameters"]["csv_path"], "/root/latency/test-001/control.csv")
+            self.assertIn("/root/latency/test-001/parameters.yaml", command)
+            self.assertTrue(manifest["software_start"])
+            self.assertIn("hardware/util/wheel_leg_latency_gate.hpp", " ".join(manifest["source_sha256"]))
+
+    def test_software_capture_rejects_impossible_timeout_and_excess_torque(self):
+        root = Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory() as directory:
+            for kwargs in ({"timeout": 20.}, {"torque_limit": 5.}, {"arm_delay": -.1}, {"timeout": 121.}):
+                capture = Path(directory) / "capture"
+                with self.assertRaises(ValueError):
+                    prepare(root, capture, software_start=True, **kwargs)
+                self.assertFalse(capture.exists())
+
+    def test_supervisor_ignores_partial_csv_tail_and_preserves_complete_state(self):
+        syntax = ast.parse(REMOTE_CAPTURE)
+        function = next(node for node in syntax.body if isinstance(node, ast.FunctionDef) and node.name == "last_row")
+        namespace = {"csv": csv}
+        exec(compile(ast.Module(body=[function], type_ignores=[]), "supervisor_tail", "exec"), namespace)
+        read = namespace["last_row"]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "control.csv"
+            self.assertIsNone(read(path))
+            path.write_text("index,completed,fault\n")
+            self.assertIsNone(read(path))
+            path.write_text("index,completed,fault\n0,0,0\n1,1,")
+            self.assertEqual(read(path), {"index": "0", "completed": "0", "fault": "0"})
+            with path.open("w") as stream:
+                stream.write("index,completed,fault\n")
+                for index in range(20000):
+                    stream.write(f"{index},0,0\n")
+                stream.write("20000,1,0\n20001,1,")
+            self.assertEqual(read(path), {"index": "20000", "completed": "1", "fault": "0"})
+
+    def test_deployment_shadow_preserves_model_and_forces_zero_output_mode(self):
+        root = Path(__file__).resolve().parents[2]
+        profile = root / "rmcs_ws/src/rmcs_bringup/config/wheel-leg-infantry-wheelbipe.yaml"
+        original = yaml.safe_load(profile.read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            capture = Path(directory) / "capture"
+            manifest, _ = prepare(root, capture, deployment=profile, deployment_shadow=True)
+            config = yaml.safe_load((capture / "parameters.yaml").read_text())
+            controller = config["wheel_leg_rl_controller"]["ros__parameters"]
+            self.assertTrue(controller["latency_shadow"])
+            self.assertFalse(controller["self_righting"]["enabled"])
+            self.assertFalse(config["wheel_leg"]["ros__parameters"]["latency_software_control"])
+            self.assertEqual(config["rl_bridge"], original["rl_bridge"])
+            self.assertEqual(manifest["scope"], "deployment_shadow")
+            self.assertIn("/wheel_leg/rl/latency/shadow", config["value_collector"]["ros__parameters"]["signals"])
 
 
 if __name__ == "__main__":

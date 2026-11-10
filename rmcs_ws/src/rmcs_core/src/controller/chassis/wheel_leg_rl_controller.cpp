@@ -91,6 +91,13 @@ public:
         heading_hold_ = get_parameter_or("heading_hold_enabled", false);
         height_rate_ = get_parameter_or("height_reference_rate_max", .6666666666666666);
         recovery_enabled_ = get_parameter_or("self_righting.enabled", false);
+        latency_shadow_ = get_parameter_or("latency_shadow", false);
+        register_output("/wheel_leg/rl/latency/shadow", shadow_output_, latency_shadow_);
+        if (latency_shadow_ && recovery_enabled_)
+            throw std::invalid_argument("Latency shadow requires self-righting disabled");
+        if (latency_shadow_)
+            RCLCPP_WARN(
+                get_logger(), "Latency shadow: inference and PD active, all motor outputs zero");
         const bool sim_only = get_parameter_or("self_righting.simulation_only", true);
         const bool hardware_verified =
             get_parameter_or("self_righting.hardware_mapping_verified", false);
@@ -126,7 +133,7 @@ public:
             *fault_ = false;
             last_reset_ = *reset_;
         }
-        if (!*requested_) {
+        if (!latency_shadow_ && !*requested_) {
             if (*state_ != 1)
                 reset_runtime();
             *state_ = 1;
@@ -152,11 +159,11 @@ public:
             } else if (since <= .5)
                 action_starved_logged_ = false;
         }
-        *enable_ = true;
+        *enable_ = !latency_shadow_;
         if (*state_ <= 1)
             *state_ = 2;
         if (*state_ == 2) {
-            if (!*valid_ || !*drives_ready_) {
+            if (!*valid_ || (!latency_shadow_ && !*drives_ready_)) {
                 drive_loss_started_.reset();
                 return;
             }
@@ -166,7 +173,7 @@ public:
         } else if (!*valid_) {
             fail("wheel-leg state estimate invalid");
             return;
-        } else if (!*drives_ready_) {
+        } else if (!latency_shadow_ && !*drives_ready_) {
             const auto now = Clock::now();
             if (!drive_loss_started_)
                 drive_loss_started_ = now;
@@ -375,7 +382,7 @@ private:
         }
         const auto api = JointSolver::constrain(effort, *q_, caps);
         for (int i = 0; i < 6; ++i)
-            *effort_[i] = api[i];
+            *effort_[i] = latency_shadow_ ? 0. : api[i];
         return true;
     }
     void update_command() {
@@ -427,6 +434,7 @@ private:
     std::array<InputInterface<double>, 6> caps_, action_, action_scale_, action_min_, action_max_;
     std::array<OutputInterface<double>, 6> effort_;
     OutputInterface<bool> enable_, policy_enable_, fault_, action_applied_;
+    OutputInterface<bool> shadow_output_;
     OutputInterface<JointVector> applied_;
     OutputInterface<Eigen::Vector3d> policy_command_;
     OutputInterface<double> policy_height_;
@@ -444,6 +452,7 @@ private:
     std::uint64_t accepted_stamp_ = 0;
     std::chrono::duration<double> drive_loss_debounce_{.1};
     bool action_starved_logged_ = false;
+    bool latency_shadow_ = false;
     double timeout_, height_rate_;
     bool heading_hold_, recovery_enabled_, simulation_guarded_ = false, have_target_ = false,
                                            schedule_checked_ = false;

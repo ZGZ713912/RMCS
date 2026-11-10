@@ -40,6 +40,7 @@ class MyLaunchDescriptionEntity(LaunchDescriptionEntity):
         if robot_name in {
             "wheel-leg-joints-friction-sweep",
             "wheel-leg-joints-load-sweep",
+            "wheel-leg-joints-actuator-sweep",
         }:
             parameters.append(os.path.join(config_dir, "wheel-leg-joints-sweep.yaml"))
         parameters.append(os.path.join(config_dir, robot_name + ".yaml"))

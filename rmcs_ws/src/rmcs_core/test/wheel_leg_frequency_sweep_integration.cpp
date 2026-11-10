@@ -33,6 +33,7 @@ using namespace rmcs_core::controller::identification;
 using rmcs_msgs::Switch;
 using namespace std::chrono_literals;
 constexpr int kind = RMCS_SWEEP_KIND, selected = RMCS_SWEEP_SIDE;
+constexpr double kWrapSpan = 25.0; // 2 * dm_mit_position_max
 
 std::uint64_t steady_ns() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -63,6 +64,7 @@ public:
                     register_output(p + field, is_[p + field], 0);
                 for (auto field : {"temperature_mos", "temperature_rotor"})
                     register_output(p + field, ds_[p + field], 25.0);
+                register_output(p + "angle_wrap_span", ds_[p + "angle_wrap_span"], kWrapSpan);
             } else {
                 register_output(p + "temperature_c", ds_[p + "temperature_c"], 25.0);
                 register_output(p + "last_submitted_torque", ds_[p + "last_submitted_torque"], 0.0);
@@ -124,12 +126,12 @@ public:
             *ds_[p + "velocity"] = phase == 10 ? 300 : 0;
             *ds_[p + "max_torque"] = i < 4 ? (kind == 3 ? 5 : kind == 2 ? 40 : 20) : 4.88;
             if (phase == 14 && i < 4) {
-                // Two full turns of canonical encoder feedback, with opposite
+                // Two full turns of DM MIT feedback, which wraps at +/-P_MAX, with opposite
                 // model rotation signs on the two sides and a fixed leg shape.
                 const double sign = i < 2 ? -1 : 1;
                 const double rotation = 14 * static_cast<double>(now - phase_start_ns_) * 1e-9;
                 *ds_[p + "angle"] =
-                    std::remainder(offsets[i] - model[i] - sign * rotation, 2 * std::numbers::pi);
+                    std::remainder(offsets[i] - model[i] - sign * rotation, kWrapSpan);
                 *ds_[p + "velocity"] = -sign * 14;
             }
             if (phase == 10 && i < 4 && i % 2)

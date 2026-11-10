@@ -60,7 +60,7 @@ frequency_sweep:
     joint_velocity_target_limit: [8.5, 8.5]
     joint_torque_limit_nm: [40.0, 40.0]
     joint_load_ki: [20.0, 20.0]
-    joint_load_limit_nm: [16.0, 16.0]
+    joint_load_limit_nm: [24.0, 24.0]
     joint_load_rate_nm_s: [4.0, 4.0]
     joint_turn_speeds_rad_s: [0.2, 0.6, 1.5, 3.141592653589793]
     joint_fast_turn_period_s: 2.0
@@ -179,6 +179,7 @@ value_collector:
       - /wheel_leg/left_hip_joint/velocity
       - /wheel_leg/left_hip_joint/torque
       - /wheel_leg/left_hip_joint/max_torque
+      - /wheel_leg/left_hip_joint/angle_wrap_span
       - /wheel_leg/left_hip_joint/control_torque
       - /wheel_leg/left_hip_joint/feedback_sequence
       - /wheel_leg/left_hip_joint/feedback_steady_ns
@@ -203,6 +204,7 @@ value_collector:
       - /wheel_leg/left_knee_joint/velocity
       - /wheel_leg/left_knee_joint/torque
       - /wheel_leg/left_knee_joint/max_torque
+      - /wheel_leg/left_knee_joint/angle_wrap_span
       - /wheel_leg/left_knee_joint/control_torque
       - /wheel_leg/left_knee_joint/feedback_sequence
       - /wheel_leg/left_knee_joint/feedback_steady_ns
@@ -227,6 +229,7 @@ value_collector:
       - /wheel_leg/right_hip_joint/velocity
       - /wheel_leg/right_hip_joint/torque
       - /wheel_leg/right_hip_joint/max_torque
+      - /wheel_leg/right_hip_joint/angle_wrap_span
       - /wheel_leg/right_hip_joint/control_torque
       - /wheel_leg/right_hip_joint/feedback_sequence
       - /wheel_leg/right_hip_joint/feedback_steady_ns
@@ -251,6 +254,7 @@ value_collector:
       - /wheel_leg/right_knee_joint/velocity
       - /wheel_leg/right_knee_joint/torque
       - /wheel_leg/right_knee_joint/max_torque
+      - /wheel_leg/right_knee_joint/angle_wrap_span
       - /wheel_leg/right_knee_joint/control_torque
       - /wheel_leg/right_knee_joint/feedback_sequence
       - /wheel_leg/right_knee_joint/feedback_steady_ns
