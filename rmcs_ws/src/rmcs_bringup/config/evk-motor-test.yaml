@@ -1,0 +1,13 @@
+rmcs_executor:
+  ros__parameters:
+    update_rate: 1000.0
+    components:
+      - rmcs_core::hardware::EvkMotorTest -> evk_motor_test
+
+evk_motor_test:
+  ros__parameters:
+    interface: enp0s20f0u7
+    target_velocity: 1.0
+    kp: 0.1
+    ki: 0.05
+    current_limit_a: 0.3
