@@ -1,0 +1,19 @@
+#!/bin/bash
+set -euo pipefail
+
+# Development helper, not a security boundary: ubuntu already has NOPASSWD sudo.
+# Ambient capabilities survive ordinary exec without file-capability secure loading.
+if [[ $EUID != 0 || $# == 0 ]]; then
+    echo "Usage: sudo rmcs-with-network COMMAND [ARG ...]" >&2
+    exit 1
+fi
+
+export HOME=/home/ubuntu
+export USER=ubuntu
+export LOGNAME=ubuntu
+
+exec /usr/bin/setpriv \
+    --reuid=ubuntu --regid=ubuntu --init-groups \
+    --inh-caps=+net_raw,+net_admin \
+    --ambient-caps=+net_raw,+net_admin \
+    -- "$@"

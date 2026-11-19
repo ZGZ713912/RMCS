@@ -1,10 +1,27 @@
 #!/bin/bash
 
-source ~/env_setup.bash
+source ~/env_setup.bash || exit 1
 
 if [ -z "${RMCS_ROBOT_TYPE}" ]; then
     echo "Error: Please set robot type first (e.g. 'set-robot sentry')."
     exit 1
 fi
 
-ros2 launch rmcs_bringup rmcs.launch.py robot:=${RMCS_ROBOT_TYPE}
+# Both capabilities must be effective before launching child processes.
+cap_eff=$(awk '/^CapEff:/ { print $2 }' /proc/self/status)
+if (( (16#$cap_eff & 0x3000) != 0x3000 )); then
+    if [[ ! -x /usr/local/bin/rmcs-with-network ]]; then
+        echo "Error: Network permission helper missing. Run bash .devcontainer/scripts/setup-network-permissions.sh in the container." >&2
+        exit 1
+    fi
+    if [[ ${RMCS_NETWORK_REEXEC:-0} == 1 ]]; then
+        echo "Error: NET_RAW/NET_ADMIN unavailable. Check container capabilities and host networking." >&2
+        exit 1
+    fi
+    exec sudo -n /usr/local/bin/rmcs-with-network /usr/bin/env \
+        RMCS_NETWORK_REEXEC=1 RMCS_ROBOT_TYPE="$RMCS_ROBOT_TYPE" \
+        RMCS_PATH="${RMCS_PATH:-/workspaces/RMCS}" \
+        /bin/bash "$(readlink -f "${BASH_SOURCE[0]}")"
+fi
+
+exec ros2 launch rmcs_bringup rmcs.launch.py robot:="${RMCS_ROBOT_TYPE}"

@@ -1,5 +1,41 @@
 # EVK GM6020 bench preparation
 
+## Steering cascade and timing bench
+
+`evk-steering-test.yaml` selects the angle -> velocity -> torque cascade used by
+`SteeringWheelController`. Reference gains come from `sentry.yaml`: angle P=30,
+velocity P=0.15, I=D=0. The velocity loop output is Nm, converted to current with
+the GM6020 constant 0.741 Nm/A. The bench adds a 1 rad/s reference limit and 0.3 A
+current limit. These vehicle gains are references, not tuned or qualified for an
+unloaded motor. The target is +0.5 rad from the first received encoder position;
+encoder wrap is unwrapped, rather than applying the vehicle's wheel-flip symmetry.
+Both loops reset on stale feedback, reset, shutdown or communication failure.
+The previously removed 2 rad/s overspeed stop remains disabled.
+
+Start explicitly (causes motion; stops hardware loop after 10 seconds):
+
+```bash
+sudo -n /usr/local/bin/rmcs-with-network /bin/bash -c \
+  'source /home/ubuntu/env_setup.bash; exec ros2 launch rmcs_bringup rmcs.launch.py robot:=evk-steering-test'
+```
+
+At completion, `Timing` reports actual PDO frequency, admitted new CAN-command
+frequency, feedback frame frequency and start lateness counts (>100 us).
+The three distributions report host-observed p50/p99/max in microseconds:
+
+- `PDO start interval`: worker iteration intervals, including the initial sample.
+- `PDO send/receive`: SOEM exchange call duration, not MCU processing latency.
+- `CAN software admission ACK`: command creation to the observed board ACK,
+  not physical CAN completion or command-to-motor-response latency.
+
+Feedback may arrive in batches; its rate is frame throughput, not evidence of
+uniform fresh samples. Stop-and-wait admission can require multiple PDOs per
+command: PDO near 1000 Hz does not prove new commands at 1000 Hz. Host receive
+timestamps cannot establish motor sample age or true end-to-end latency without
+board/motor timestamps or external capture. Compare command ACK Hz, interval p99
+and max, lateness, WKC/admission faults and full test duration separately. A single
+10-second run is preliminary evidence, not long-duration real-time acceptance.
+
 Branch: `test/evk-ethercat-motor`, based on RMCS main `a27e3d14`.
 Do not run on a vehicle or with an unsecured motor. Starting the component
 automatically commands +1 rad/s once fresh motor feedback arrives. No RC switch
@@ -24,6 +60,40 @@ set `FETCHCONTENT_SOURCE_DIR_SOEM` and `FETCHCONTENT_SOURCE_DIR_LIBRMCS`.
 `CMAKE_POSITION_INDEPENDENT_CODE=ON` is needed for static SDK dependencies.
 
 ## Start (causes motion)
+
+### Persistent development-container network permissions
+
+Use `launch-rmcs` from the container's normal `ubuntu` terminal. The launcher
+automatically uses `/usr/local/bin/rmcs-with-network` when NET_RAW/NET_ADMIN are
+missing. The helper drops back to `ubuntu` with ambient network capabilities,
+which are inherited by ROS launch and the executor. It does not set capabilities
+on build outputs or run the development terminal as root. Starting this bench
+still causes motion when fresh motor feedback is available.
+
+The helper is included in newly built development images and installed by the
+Dev Container post-create hook. For an existing container, install it once:
+
+```bash
+bash /workspaces/RMCS/.devcontainer/scripts/setup-network-permissions.sh
+```
+
+Host networking and the capability bounding set must permit NET_RAW/NET_ADMIN.
+The existing privileged configuration is retained for other hardware; adding
+`cap_add` alone does not grant effective capabilities to ordinary-user processes.
+The helper relies on the development image's existing passwordless sudo policy;
+it is not intended as a production privilege-isolation boundary. Network
+capabilities apply to the shared network namespace, not exclusively to `eno1`.
+
+Direct `ros2 launch` calls bypass the automatic launcher. To use one explicitly:
+
+```bash
+sudo -n /usr/local/bin/rmcs-with-network /bin/bash -c \
+  'source /home/ubuntu/env_setup.bash; exec ros2 launch rmcs_bringup rmcs.launch.py robot:=evk-motor-test'
+```
+
+Do not apply file capabilities to `rmcs_executor`: secure dynamic loading can
+ignore ROS's `LD_LIBRARY_PATH`, and rebuilding may discard file capabilities.
+This configuration fixes raw-network access only, not CAN admission timeouts.
 
 Use this worktree's config, not an installed vehicle config. Source the isolated
 `/tmp/evk-rmcs-install/setup.bash` last. Launch the normal RMCS executor using

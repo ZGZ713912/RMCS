@@ -1,0 +1,17 @@
+rmcs_executor:
+  ros__parameters:
+    update_rate: 1000.0
+    components:
+      - rmcs_core::hardware::EvkMotorTest -> evk_motor_test
+
+evk_motor_test:
+  ros__parameters:
+    interface: eno1
+    control_mode: steering
+    # Relative to the first received encoder angle; moves immediately after feedback.
+    target_angle_offset: 0.5
+    steering_angle_kp: 30.0
+    steering_velocity_kp: 0.15
+    steering_velocity_ki: 0.0
+    steering_velocity_limit: 1.0
+    current_limit_a: 0.3

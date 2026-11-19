@@ -210,7 +210,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libc6-dev gcc-14 g++-14 \
     cmake make ninja-build \
     openssh-client \
-    lsb-release software-properties-common gnupg sudo \
+    lsb-release software-properties-common gnupg sudo util-linux \
     python3-colorama python3-dpkt && \
     update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-14 50 && \
     update-alternatives --install /usr/bin/g++ g++ /usr/bin/g++-14 50 && \
@@ -280,6 +280,7 @@ RUN case "${TARGETARCH}" in \
     rm install.sh
 
 # Change user
+COPY --chmod=0755 .script/template/rmcs-with-network /usr/local/bin/rmcs-with-network
 RUN chsh -s /bin/zsh ubuntu && \
     echo "ubuntu ALL=(ALL:ALL) NOPASSWD:ALL" >> /etc/sudoers
 

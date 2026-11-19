@@ -3,6 +3,9 @@ services:
     image: qzhhhi/rmcs-develop:latest
     user: "1000:1000"
     privileged: true
+    cap_add:
+      - NET_RAW
+      - NET_ADMIN
     volumes:
       - /dev:/dev:bind
       - /tmp/.X11-unix:/tmp/.X11-unix:bind
