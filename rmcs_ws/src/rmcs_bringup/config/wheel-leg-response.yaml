@@ -1,0 +1,160 @@
+rmcs_executor:
+  ros__parameters:
+    update_rate: 1000.0
+    components:
+      - rmcs_core::hardware::WheelLeg -> wheel_leg
+      - rmcs_core::controller::identification::WheelLegResponseController -> response
+      - rmcs_core::debug::ValueCollector -> response_collector
+
+wheel_leg:
+  ros__parameters:
+    serial_filter_bottom_board: AF-CBB3-7053-32C5-F3B5-B460-A786-DA9A-1FF1
+    serial_filter_top_board: AF-46C7-7B12-9364-64F6-D95A-E4F4-9299-1B75
+    yaw_motor_zero_point: 58379
+    pitch_motor_zero_point: 12637
+    feedback_timeout_s: 0.02
+    dm_arming_timeout_ms: 100.0
+    dm_master_ids: [1, 2, 1, 2]
+    dm_mit_position_max: [3.141592653589793, 3.141592653589793, 3.141592653589793, 3.141592653589793]
+    dm_mit_velocity_max: [45.0, 45.0, 45.0, 45.0]
+    dm_mit_torque_max: [54.0, 54.0, 54.0, 54.0]
+    dm_control_torque_max: [40.0, 40.0, 40.0, 40.0]
+
+response:
+  ros__parameters:
+    safety_reviewed: false
+    side: 0
+    start_trial: 0
+    end_trial: 62
+    fixture: horizontal
+    spring_gain: 0.0
+    spring_limit_nm: 20.0
+    spring_rate_nm_s: 5.0
+    feedback_timeout_s: 0.02
+    transition_seconds: 4.0
+    prepare_tolerance_rad: 0.1
+    prepare_timeout_s: 12.0
+    settle_seconds: 0.5
+    unload_timeout_s: 12.0
+    cooldown_seconds: 10.0
+    cooldown_timeout_s: 120.0
+    cooldown_temperature_c: 0.0
+    temperature_stop_c: 0.0
+    high_torque_nm: 0.0
+    high_torque_seconds: 0.0
+    small_angle_deg: 50.0
+    small_angle_seconds: 0.0
+    torque_squared_seconds: 0.0
+
+response_collector:
+  ros__parameters:
+    csv_path: /tmp/wheel_leg_response_<timestamp>.csv
+    strict_signals: true
+    write_interval: 1
+    flush_interval: 100
+    signals:
+      - /predefined/update_count
+      - /wheel_leg/response/phase
+      - /wheel_leg/response/fault
+      - /wheel_leg/response/trial
+      - /wheel_leg/response/fixture
+      - /wheel_leg/response/capture
+      - /wheel_leg/response/validation
+      - /wheel_leg/response/kind
+      - /wheel_leg/response/elapsed
+      - /wheel_leg/response/kp
+      - /wheel_leg/response/kd
+      - /wheel_leg/response/pd_hz
+      - /wheel_leg/response/reference_hz
+      - /wheel_leg/response/spring_gain
+      - /wheel_leg/response/beta
+      - /wheel_leg/response/spring_extrapolated
+      - /wheel_leg/response/left_hip_joint/limited
+      - /wheel_leg/response/left_knee_joint/limited
+      - /wheel_leg/response/right_hip_joint/limited
+      - /wheel_leg/response/right_knee_joint/limited
+      - /wheel_leg/response/reference_ns
+      - /wheel_leg/response/pd_start_ns
+      - /wheel_leg/response/pd_end_ns
+      - /wheel_leg/response/scheduled_ns
+      - /wheel_leg/enable_request
+      - /wheel_leg/response/left_hip_joint/position
+      - /wheel_leg/response/left_hip_joint/target
+      - /wheel_leg/response/left_hip_joint/pd
+      - /wheel_leg/response/left_hip_joint/spring_requested
+      - /wheel_leg/response/left_hip_joint/spring_applied
+      - /wheel_leg/response/left_hip_joint/total_prelimit
+      - /wheel_leg/response/left_hip_joint/dose
+      - /wheel_leg/left_hip_joint/angle
+      - /wheel_leg/left_hip_joint/velocity
+      - /wheel_leg/left_hip_joint/torque
+      - /wheel_leg/left_hip_joint/control_torque
+      - /wheel_leg/left_hip_joint/tau_frame_api
+      - /wheel_leg/left_hip_joint/tx_kind
+      - /wheel_leg/left_hip_joint/tx_queued_steady_ns
+      - /wheel_leg/left_hip_joint/tx_sequence
+      - /wheel_leg/left_hip_joint/feedback_steady_ns
+      - /wheel_leg/left_hip_joint/feedback_sequence
+      - /wheel_leg/left_hip_joint/temperature_mos
+      - /wheel_leg/left_hip_joint/temperature_rotor
+      - /wheel_leg/response/left_knee_joint/position
+      - /wheel_leg/response/left_knee_joint/target
+      - /wheel_leg/response/left_knee_joint/pd
+      - /wheel_leg/response/left_knee_joint/spring_requested
+      - /wheel_leg/response/left_knee_joint/spring_applied
+      - /wheel_leg/response/left_knee_joint/total_prelimit
+      - /wheel_leg/response/left_knee_joint/dose
+      - /wheel_leg/left_knee_joint/angle
+      - /wheel_leg/left_knee_joint/velocity
+      - /wheel_leg/left_knee_joint/torque
+      - /wheel_leg/left_knee_joint/control_torque
+      - /wheel_leg/left_knee_joint/tau_frame_api
+      - /wheel_leg/left_knee_joint/tx_kind
+      - /wheel_leg/left_knee_joint/tx_queued_steady_ns
+      - /wheel_leg/left_knee_joint/tx_sequence
+      - /wheel_leg/left_knee_joint/feedback_steady_ns
+      - /wheel_leg/left_knee_joint/feedback_sequence
+      - /wheel_leg/left_knee_joint/temperature_mos
+      - /wheel_leg/left_knee_joint/temperature_rotor
+      - /wheel_leg/response/right_hip_joint/position
+      - /wheel_leg/response/right_hip_joint/target
+      - /wheel_leg/response/right_hip_joint/pd
+      - /wheel_leg/response/right_hip_joint/spring_requested
+      - /wheel_leg/response/right_hip_joint/spring_applied
+      - /wheel_leg/response/right_hip_joint/total_prelimit
+      - /wheel_leg/response/right_hip_joint/dose
+      - /wheel_leg/right_hip_joint/angle
+      - /wheel_leg/right_hip_joint/velocity
+      - /wheel_leg/right_hip_joint/torque
+      - /wheel_leg/right_hip_joint/control_torque
+      - /wheel_leg/right_hip_joint/tau_frame_api
+      - /wheel_leg/right_hip_joint/tx_kind
+      - /wheel_leg/right_hip_joint/tx_queued_steady_ns
+      - /wheel_leg/right_hip_joint/tx_sequence
+      - /wheel_leg/right_hip_joint/feedback_steady_ns
+      - /wheel_leg/right_hip_joint/feedback_sequence
+      - /wheel_leg/right_hip_joint/temperature_mos
+      - /wheel_leg/right_hip_joint/temperature_rotor
+      - /wheel_leg/response/right_knee_joint/position
+      - /wheel_leg/response/right_knee_joint/target
+      - /wheel_leg/response/right_knee_joint/pd
+      - /wheel_leg/response/right_knee_joint/spring_requested
+      - /wheel_leg/response/right_knee_joint/spring_applied
+      - /wheel_leg/response/right_knee_joint/total_prelimit
+      - /wheel_leg/response/right_knee_joint/dose
+      - /wheel_leg/right_knee_joint/angle
+      - /wheel_leg/right_knee_joint/velocity
+      - /wheel_leg/right_knee_joint/torque
+      - /wheel_leg/right_knee_joint/control_torque
+      - /wheel_leg/right_knee_joint/tau_frame_api
+      - /wheel_leg/right_knee_joint/tx_kind
+      - /wheel_leg/right_knee_joint/tx_queued_steady_ns
+      - /wheel_leg/right_knee_joint/tx_sequence
+      - /wheel_leg/right_knee_joint/feedback_steady_ns
+      - /wheel_leg/right_knee_joint/feedback_sequence
+      - /wheel_leg/right_knee_joint/temperature_mos
+      - /wheel_leg/right_knee_joint/temperature_rotor
+      - /wheel_leg/imu/quaternion
+      - /wheel_leg/imu/angular_velocity
+      - /wheel_leg/imu/acceleration
+      - /wheel_leg/imu/last_steady_ns

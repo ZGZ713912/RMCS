@@ -1,0 +1,7 @@
+response:
+  ros__parameters:
+    fixture: horizontal
+    spring_gain: 0.0
+response_collector:
+  ros__parameters:
+    csv_path: /tmp/wheel_leg_response_horizontal_<timestamp>.csv

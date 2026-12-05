@@ -43,6 +43,12 @@ pluginlib_export_plugin_description_file(rmcs_executor plugins.xml)
 if(BUILD_TESTING)
     enable_testing()
     find_package(ament_cmake_gtest REQUIRED)
+    ament_add_gtest(wheel_leg_response_control test/wheel_leg_response_control.cpp)
+    target_include_directories(wheel_leg_response_control PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_include_directories(wheel_leg_response_control PRIVATE ${PROJECT_SOURCE_DIR}/../rmcs_executor/src)
+    target_compile_definitions(wheel_leg_response_control PRIVATE
+        RMCS_BRINGUP_CONFIG_DIR="${PROJECT_SOURCE_DIR}/../rmcs_bringup/config")
+    target_link_libraries(wheel_leg_response_control ${PROJECT_NAME})
     ament_add_gtest(wheel_leg_sweep_plan test/wheel_leg_frequency_sweep.cpp)
     target_include_directories(wheel_leg_sweep_plan PRIVATE ${PROJECT_SOURCE_DIR}/src)
     target_compile_definitions(wheel_leg_sweep_plan PRIVATE

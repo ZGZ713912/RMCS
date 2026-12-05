@@ -38,6 +38,13 @@ class MyLaunchDescriptionEntity(LaunchDescriptionEntity):
         )
         parameters = []
         if robot_name in {
+            "wheel-leg-response-horizontal",
+            "wheel-leg-response-vertical",
+            "wheel-leg-response-horizontal-spring",
+            "wheel-leg-response-vertical-spring",
+        }:
+            parameters.append(os.path.join(config_dir, "wheel-leg-response.yaml"))
+        if robot_name in {
             "wheel-leg-joints-friction-sweep",
             "wheel-leg-joints-load-sweep",
             "wheel-leg-joints-actuator-sweep",
@@ -50,7 +57,7 @@ class MyLaunchDescriptionEntity(LaunchDescriptionEntity):
                 package="rmcs_executor",
                 executable="rmcs_executor",
                 parameters=parameters,
-                respawn=True,
+                respawn=not robot_name.startswith("wheel-leg-response"),
                 respawn_delay=1.0,
                 output="log",  # stdout and stderr are logged to launch log file and stderr to the screen.
             )

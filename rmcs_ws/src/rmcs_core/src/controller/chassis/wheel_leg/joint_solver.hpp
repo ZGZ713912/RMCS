@@ -1,6 +1,7 @@
 #pragma once
 #include "gas_spring.hpp"
 #include "joint_coordinates.hpp"
+#include "joint_pd.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -13,7 +14,7 @@ public:
         const auto gas = gas_spring_compensation({q[0], q[1], q[2], q[3]}, gas_gain);
         JointVector effort;
         for (int i = 0; i < 4; ++i)
-            effort[i] = kp * (target[i] - q[i]) - kd * dq[i] + gas.torque[i];
+            effort[i] = wheel_leg::joint_pd_torque(target[i], q[i], dq[i], kp, kd) + gas.torque[i];
         for (int i = 4; i < 6; ++i)
             effort[i] = std::clamp(.5 * (target[i] - dq[i]), -4.5, 4.5);
         return effort;
