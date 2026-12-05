@@ -15,7 +15,10 @@ import yaml
 def prepare(root, project, side, fixture, output):
     root, output = root.resolve(), output.resolve()
     config_dir = root / "rmcs_ws/src/rmcs_bringup/config"
-    paths = [config_dir / "wheel-leg-joints-sweep.yaml", config_dir / f"wheel-leg-joints-{project}-sweep.yaml"]
+    paths = [
+        config_dir / "wheel-leg-joints-knee-sweep.yaml",
+        config_dir / f"wheel-leg-joints-{project}-sweep.yaml",
+    ]
     parameters = {}
     for path in paths:
         for node, block in yaml.safe_load(path.read_text()).items():

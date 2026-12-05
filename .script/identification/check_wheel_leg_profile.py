@@ -320,8 +320,7 @@ def check(profile: dict) -> list[str]:
         if isinstance(ramp, (int, float)) and isinstance(validation, (int, float)) \
                 and valid["multiband_band_s"] and 2 * ramp >= min(validation, *controller["multiband_band_s"]):
             errors.append("multiband_ramp_s must leave a full-amplitude interval")
-        # Same schedule as PairMultibandPlan: six four-block pose experiments,
-        # two outward/return grids, two step sets, and two validation records.
+        # Use the original multiband schedule to bound the preflight time.
         needed = (*MULTIBAND_SCALARS, "ready_timeout_s")
         if valid["multiband_band_s"] and all(isinstance(controller.get(k), (int, float))
                 and math.isfinite(controller[k]) and controller[k] > 0 for k in needed):

@@ -42,7 +42,7 @@ class MyLaunchDescriptionEntity(LaunchDescriptionEntity):
             "wheel-leg-joints-load-sweep",
             "wheel-leg-joints-actuator-sweep",
         }:
-            parameters.append(os.path.join(config_dir, "wheel-leg-joints-sweep.yaml"))
+            parameters.append(os.path.join(config_dir, "wheel-leg-joints-knee-sweep.yaml"))
         parameters.append(os.path.join(config_dir, robot_name + ".yaml"))
 
         entities.append(

@@ -793,7 +793,7 @@ TEST(FrequencySweepCsv, NewProjectOverlaysConstructControllerWithoutHardwareOnEi
                 "leg_project_test",
                 "--ros-args",
                 "--params-file",
-                directory + "/wheel-leg-joints-sweep.yaml",
+                directory + "/wheel-leg-joints-knee-sweep.yaml",
                 "--params-file",
                 directory + "/wheel-leg-joints-" + project + "-sweep.yaml",
                 "-p",

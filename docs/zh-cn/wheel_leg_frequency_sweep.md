@@ -15,8 +15,7 @@ export RMCS_PATH="$PWD"
 ./.script/build-rmcs --packages-select rmcs_core rmcs_bringup
 source rmcs_ws/install/setup.bash
 ros2 launch rmcs_bringup rmcs.launch.py robot:=wheel-leg-wheels-sweep
-# 只测轮子高速：robot:=wheel-leg-wheels-high-speed-sweep
-# 或：robot:=wheel-leg-joints-sweep
+# 或：robot:=wheel-leg-joints-knee-sweep
 # 或：robot:=wheel-leg-joint-limit-probe
 ```
 
@@ -52,12 +51,11 @@ ros2 launch rmcs_bringup rmcs.launch.py robot:=wheel-leg-wheels-sweep
 | `wheel-leg-joints-actuator-sweep` | β=50/75/100° 保持及恒速整腿转动上的 1 kHz 执行器力矩多正弦 | 约 368.8 s |
 
 例如 `ros2 launch rmcs_bringup rmcs.launch.py robot:=wheel-leg-joints-knee-sweep`。
-turn/knee/coupled 三个 YAML 均为完整独立配置，包含组件、硬件、控制和 CSV 参数；launch 只加载所选文件。
+turn/knee/coupled 三个 YAML 均为完整配置，作为独立入口启动时 launch 只加载所选文件。
 直接在所选 YAML 的 `frequency_sweep.ros__parameters.side: left/right` 选择侧别，
-在同一文件设置 `joint_fixture: horizontal/vertical`。不再继承 `wheel-leg-joints-sweep.yaml`。
-旧名称 `wheel-leg-joints-sweep` 保留为项目 2 的独立入口。
-摩擦、负载、执行器三个入口是叠加文件：launch 先加载 `wheel-leg-joints-sweep.yaml`，再加载所选文件，
-侧别、装夹及未覆盖的控制参数在前者设置。
+在同一文件设置 `joint_fixture: horizontal/vertical`。
+摩擦、负载、执行器三个入口是叠加文件：launch 先加载 `wheel-leg-joints-knee-sweep.yaml`，再加载所选文件。
+如果只要调整其中一个实验的侧别或装夹，在该实验的叠加文件中覆盖，不要改动共享默认值。
 
 双中立即运行所选项目，其他有效档位零力矩待机，双下失能复位，丢控立即关闭。
 完成后保持零力矩，必须双下复位再双中才可重新运行；仅切换其他档位不能解除完成锁存。
@@ -99,9 +97,10 @@ turn/knee/coupled 三个 YAML 均为完整独立配置，包含组件、硬件�
 保留驱动电流/力矩编码上限。生产配置的门控规则保持原样。
 
 轮子开始后先执行 **3 s 零电流基线段**。
-`wheel-leg-wheels-high-speed-sweep` 只运行高速序列，约 **691 s**；
 `wheel-leg-wheels-sweep` 默认启用 `wheel_real2sim: true`，运行 **555 s（9 分 15 秒）**的空转辨识序列。
-两者都依次测试左/右单轮正反转，单轮段的非活动轮零电流，四个髋膝关节失能；real2sim 最后有双轮验证。
+如需只运行约 **691 s** 的高速序列，在单独复制的轮扫配置中同时设置
+`wheel_real2sim: false` 和 `wheel_high_speed_only: true`，不要覆盖通用入口的默认值。
+两种序列都依次测试左/右单轮正反转，单轮段的非活动轮零电流，四个髋膝关节失能；real2sim 最后有双轮验证。
 控制台启动标识为 `remote=level-v2`，可据此核对部署版本。
 `Sweep live`、`Sweep TX level-v2` 周期诊断打印的调用已注释；
 拨杆、参考/实测速度、请求/编码力矩、CAN 帧及驱动反馈继续写入 CSV。
