@@ -3,9 +3,12 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <numbers>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -54,17 +57,22 @@ public:
         Config& set_control_torque_max(double control_torque_max) {
             return this->control_torque_max = control_torque_max, *this;
         }
+        Config& set_arming_timeout(std::chrono::milliseconds value) {
+            arming_timeout = value;
+            return *this;
+        }
 
         Type motor_type;
         std::uint8_t id;
         std::uint16_t feedback_id = 0;
         bool reversed = false;
-        double angle_bias = 0.0;    // rad
-        double position_max = 12.5; // [rad]
-        double velocity_max = 45.0; // [rad/s]
-        double torque_max = 54.0;   // [Nm]
+        double angle_bias = 0.0;                // rad
+        double position_max = std::numbers::pi; // [rad]
+        double velocity_max = 45.0;             // [rad/s]
+        double torque_max = 54.0;               // [Nm]
         // Software bound; the drive's own current protection still applies between frames.
         double control_torque_max = 40.0;
+        std::chrono::milliseconds arming_timeout{100};
     };
 
     static constexpr std::uint8_t kCommandEnable = 0xFC;
@@ -111,7 +119,7 @@ public:
             || !std::isfinite(config.velocity_max) || !std::isfinite(config.torque_max)
             || !std::isfinite(config.control_torque_max) || config.position_max <= 0.0
             || config.velocity_max <= 0.0 || config.torque_max <= 0.0
-            || config.control_torque_max < 0.0)
+            || config.control_torque_max < 0.0 || config.arming_timeout.count() <= 0)
             throw std::invalid_argument("Invalid DM motor CAN ID or MIT mapping range");
 
         type_ = config.motor_type;
@@ -127,6 +135,65 @@ public:
         *max_torque_output_ = control_torque_max_;
         *angle_wrap_span_output_ = 2 * position_max_;
         fault_code_ = 0;
+        arming_timeout_ = config.arming_timeout;
+        arming_ = true;
+        error_cleared_ = fault_latched_ = false;
+        arming_deadline_.reset();
+    }
+
+    CanPacket8 generate_drive_command(
+        double torque,
+        std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now()) {
+        if (!std::isfinite(torque)) {
+            arming_ = true;
+            error_cleared_ = fault_latched_ = false;
+            arming_deadline_.reset();
+            return disable_command();
+        }
+        if (fault_latched_)
+            return disable_command();
+        if (!arming_) {
+            if (status_code_ == 1)
+                return generate_command(torque);
+            fault_latched_ = true;
+            return disable_command();
+        }
+        if (!arming_deadline_) {
+            arming_deadline_ = now + arming_timeout_;
+            arming_sequence_ = status_sequence_;
+        }
+        if (now >= *arming_deadline_) {
+            fault_latched_ = true;
+            return disable_command();
+        }
+        if (status_code_ == 1 && status_sequence_ != arming_sequence_) {
+            arming_ = false;
+            return generate_command(torque);
+        }
+        if (status_code_ <= 1)
+            return enable_command();
+        if (!error_cleared_) {
+            error_cleared_ = true;
+            arming_sequence_ = status_sequence_;
+            return clear_error_command();
+        }
+        return disable_command();
+    }
+
+    bool control_ready() const { return !arming_ && !fault_latched_ && status_code_ == 1; }
+
+    static int command_kind(CanPacket8 packet) {
+        const auto bytes = packet.as_bytes();
+        if (std::all_of(
+                bytes.begin(), bytes.begin() + 7, [](auto b) { return b == std::byte{0xFF}; })) {
+            if (bytes[7] == std::byte{kCommandEnable})
+                return 2;
+            if (bytes[7] == std::byte{kCommandDisable})
+                return 3;
+            if (bytes[7] == std::byte{kCommandClearError})
+                return 4;
+        }
+        return 1;
     }
 
     CanPacket8 generate_command() const { return generate_command(control_torque()); }
@@ -194,6 +261,7 @@ public:
         const auto bytes = packet.as_bytes();
 
         const auto d0 = static_cast<std::uint8_t>(bytes[0]);
+        ++status_sequence_;
         status_code_ = static_cast<int>(d0 >> 4);
         // 0 = disabled, 1 = enabled, 8..E = fault.
         fault_code_ = status_code_ <= 1 ? 0 : status_code_;
@@ -297,7 +365,7 @@ private:
     std::uint16_t feedback_id_ = 0;
     bool reversed_ = false;
     double angle_bias_ = 0.0;
-    double position_max_ = 12.5;
+    double position_max_ = std::numbers::pi;
     double velocity_max_ = 45.0;
     double torque_max_ = 54.0;
     double control_torque_max_ = 40.0;
@@ -313,6 +381,10 @@ private:
     double temperature_rotor_ = 0.0;
     int fault_code_ = 0;
     int status_code_ = 0;
+    std::uint64_t status_sequence_ = 0, arming_sequence_ = 0;
+    std::chrono::milliseconds arming_timeout_{100};
+    std::optional<std::chrono::steady_clock::time_point> arming_deadline_;
+    bool arming_ = true, error_cleared_ = false, fault_latched_ = false;
 
     rmcs_executor::Component::OutputInterface<double> angle_output_;
     rmcs_executor::Component::OutputInterface<double> velocity_output_;

@@ -258,7 +258,7 @@ public:
         update_feedback();
         *feedback_diagnostic_ = static_cast<int>(sensor_health(now_ns));
         const bool ready = kind_ == 1 ? control_feedback_issue(now_ns) == SweepStop::kNone
-                                     : drives_ready() && *hardware_ready_;
+                                      : drives_ready() && *hardware_ready_;
         const bool started =
             session_.update(now, *remote_fresh_, *left_, *right_, control_feedback_issue(now_ns));
         if (session_.state == SweepState::kResetReady) {
@@ -809,8 +809,7 @@ private:
             *diagnostic_[i] = (std::abs(*model_q_[i]) > diagnostic_angle_ ? 1u : 0u)
                             | (std::abs(speed) > diagnostic_speed_ ? 2u : 0u)
                             | (std::abs(acceleration) > diagnostic_acceleration_ ? 4u : 0u)
-                            | (std::abs(e) > diagnostic_error_ ? 8u : 0u)
-                            | (anchored ? 32u : 0u);
+                            | (std::abs(e) > diagnostic_error_ ? 8u : 0u) | (anchored ? 32u : 0u);
         }
         for (std::size_t side = 0; side < 2; ++side) {
             const auto h = 2 * side, k = h + 1;
@@ -899,8 +898,7 @@ private:
                                        gains, *velocity_target_[axis], *model_dq_[axis])
                                  + probe;
                 } else {
-                    model_effort = kp_[i] * (*error_[axis])
-                                 + kd_[i] * (reference_.dq[i] - *model_dq_[axis]) + probe;
+                    model_effort = kp_[i] * (*error_[axis]) - kd_[i] * *model_dq_[axis] + probe;
                 }
                 const double cap = std::min(torque_cap_[i], *max_torque_[axis]);
                 if (kind_ == 2) {

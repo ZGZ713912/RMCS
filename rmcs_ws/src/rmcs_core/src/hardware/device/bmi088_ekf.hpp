@@ -165,7 +165,7 @@ public:
                 latest_acceleration_ = AccelerationSnapshot{*corrected, accel_sample_time};
             }
             const auto correction = ekf_.prepare_correction(accel_g);
-            if (!correction || correction->chi_square() >= 16.0)
+            if (!correction || correction->chi_square() >= 3.0)
                 break;
             if (!ekf_.correct(*correction))
                 break;

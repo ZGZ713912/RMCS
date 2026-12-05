@@ -20,7 +20,7 @@ wheel_leg:
     feedback_timeout_s: 0.0
     # Hardware parameter order: LH, RH, LK, RK (NOT CSV/controller axis order).
     dm_master_ids: [1, 2, 1, 2]
-    dm_mit_position_max: [12.5, 12.5, 12.5, 12.5]
+    dm_mit_position_max: [3.141592653589793, 3.141592653589793, 3.141592653589793, 3.141592653589793]
     dm_mit_velocity_max: [45.0, 45.0, 45.0, 45.0]
     dm_mit_torque_max: [54.0, 54.0, 54.0, 54.0]
     dm_control_torque_max: [40.0, 40.0, 40.0, 40.0]
@@ -51,13 +51,10 @@ frequency_sweep:
     # Reference excursions remain inside the operator's 40--110 deg working range.
     beta_min_deg: 40.0
     beta_max_deg: 110.0
-    # Model coordinates, hip/knee order. Conservative data-informed starting gains.
-    # v_target=clip(v_ref+P_position*(q_ref-q), +/-8.5); tau=P_velocity*(v_target-v)+probe.
-    # Equivalent unsaturated position PD: 160/4; bounded load I is configured below.
-    joint_control_law: cascade_pp
-    joint_position_kp: [40.0, 40.0]
-    joint_velocity_kp: [4.0, 4.0]
-    joint_velocity_target_limit: [8.5, 8.5]
+    # Model coordinates, hip/knee order: tau=80*(q_ref-q)-1.5*dq+probe+load.
+    joint_control_law: pd
+    joint_kp: [80.0, 80.0]
+    joint_kd: [1.5, 1.5]
     joint_torque_limit_nm: [40.0, 40.0]
     joint_load_ki: [20.0, 20.0]
     joint_load_limit_nm: [24.0, 24.0]

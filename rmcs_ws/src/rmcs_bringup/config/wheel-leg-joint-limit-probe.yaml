@@ -23,7 +23,7 @@ wheel_leg:
     feedback_timeout_s: 0.0
     # Hardware parameter order: LH, RH, LK, RK (NOT CSV/controller axis order).
     dm_master_ids: [1, 2, 1, 2]
-    dm_mit_position_max: [12.5, 12.5, 12.5, 12.5]
+    dm_mit_position_max: [3.141592653589793, 3.141592653589793, 3.141592653589793, 3.141592653589793]
     dm_mit_velocity_max: [45.0, 45.0, 45.0, 45.0]
     dm_mit_torque_max: [54.0, 54.0, 54.0, 54.0]
     # Same 20 Nm drive clamp as the joints sweep; the host PD uses the same cap.
@@ -54,8 +54,8 @@ frequency_sweep:
     # joint-angle domain, so beta_min/beta_max no longer bound the search.
     beta_min_deg: 30.0
     beta_max_deg: 120.0
-    joint_kp: [60.0, 60.0]
-    joint_kd: [2.0, 2.0]
+    joint_kp: [80.0, 80.0]
+    joint_kd: [1.5, 1.5]
     joint_torque_limit_nm: [20.0, 20.0]
     # The hip stays PD-held at its entry angle; only the knee target ramps, in the
     # model joint-angle coordinate. No boundary detection and no retreat: the target

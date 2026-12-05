@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <numbers>
 #include <vector>
@@ -562,7 +563,8 @@ TEST(FrequencySweepTrajectories, ActuatorProbeIsBoundedInterleavedAndOffTheSpeed
                 EXPECT_EQ(plan.at(edge).probe_torque[axis], 0);
             }
         if (segment.kind != 12 && segment.kind != 13) {
-            EXPECT_EQ(plan.actuator_probe(segment.start + segment.duration / 2), (std::array{0., 0.}));
+            EXPECT_EQ(
+                plan.actuator_probe(segment.start + segment.duration / 2), (std::array{0., 0.}));
             continue;
         }
         if (segment.kind == 13) {
@@ -572,7 +574,8 @@ TEST(FrequencySweepTrajectories, ActuatorProbeIsBoundedInterleavedAndOffTheSpeed
             ++turns[segment.validation];
             ++directions[segment.direction > 0];
             turn = turn ? turn : &segment;
-            EXPECT_NEAR(std::abs(segment.to.theta - segment.from.theta), 4 * std::numbers::pi, 1e-9);
+            EXPECT_NEAR(
+                std::abs(segment.to.theta - segment.from.theta), 4 * std::numbers::pi, 1e-9);
             const auto middle = plan.at(segment.start + segment.duration / 2);
             EXPECT_NEAR(std::abs(middle.dtheta), 1.5, 1e-9);
             EXPECT_GT(middle.dtheta * segment.direction, 0);
@@ -599,7 +602,8 @@ TEST(FrequencySweepTrajectories, ActuatorProbeIsBoundedInterleavedAndOffTheSpeed
     EXPECT_GT(peak, 2.);
     EXPECT_LT(peak, 2.4);
     ASSERT_TRUE(hold && turn);
-    for (const auto& [from, seconds] : {std::pair{hold->start + 1, 28}, std::pair{turn->start + 1.5, 6}}) {
+    for (const auto& [from, seconds] :
+         {std::pair{hold->start + 1, 28}, std::pair{turn->start + 1.5, 6}}) {
         const auto lines = actuator_lines(plan, from, seconds);
         for (std::size_t axis = 0; axis < 2; ++axis)
             for (int hz = 1; hz <= 60; ++hz) {
@@ -699,11 +703,11 @@ TEST(FrequencySweepEncoder, DmPositionWrapsAtTwicePmaxAndUnwrapsExactly) {
     PacketFixture fixture;
     Motor hip{fixture, fixture, "/wrap_hip", Motor::Config{Motor::Type::kDM8009}.set_reversed()};
     Motor knee{fixture, fixture, "/wrap_knee", Motor::Config{Motor::Type::kDM8009}.set_reversed()};
-    ASSERT_DOUBLE_EQ(hip.angle_wrap_span(), 25.0);
+    ASSERT_DOUBLE_EQ(hip.angle_wrap_span(), 2. * std::numbers::pi);
     const auto feedback = [](double position) {
         // The drive reports its position folded into [-P_MAX, P_MAX).
-        const double folded = std::remainder(position, 25.0);
-        const auto u = Motor::float_to_uint(folded, -12.5, 12.5, 16);
+        const double folded = std::remainder(position, 2. * std::numbers::pi);
+        const auto u = Motor::float_to_uint(folded, -std::numbers::pi, std::numbers::pi, 16);
         std::array<std::byte, 8> bytes{};
         bytes[0] = std::byte{0x11};
         bytes[1] = static_cast<std::byte>(u >> 8);
@@ -713,20 +717,20 @@ TEST(FrequencySweepEncoder, DmPositionWrapsAtTwicePmaxAndUnwrapsExactly) {
         return rmcs_core::hardware::device::CanPacket8{std::span<const std::byte>(bytes)};
     };
     WheelLegEncoderUnwrap hip_angle, knee_angle;
-    const double quantum = 25.0 / 65535;
+    const double quantum = 2. * std::numbers::pi / 65535;
     int hip_wraps = 0;
     // Two common turns through both wraps: the pair difference must stay fixed.
     for (int i = 0; i <= 2500; ++i) {
-        const double position = 11.0 + .006 * i;
+        const double position = 1.0 + .006 * i;
         hip.update_status(feedback(position));
         knee.update_status(feedback(position + .6));
-        hip_wraps += i && std::abs(hip.angle() - hip_angle.raw()) > 12;
+        hip_wraps += i && std::abs(hip.angle() - hip_angle.raw()) > std::numbers::pi;
         EXPECT_EQ(hip_angle.update(hip.angle(), hip.angle_wrap_span()), i == 0);
         EXPECT_EQ(knee_angle.update(knee.angle(), knee.angle_wrap_span()), i == 0);
         EXPECT_NEAR(hip_angle.value(), -position, 2 * quantum);
         EXPECT_NEAR(knee_angle.value() - hip_angle.value(), -.6, 2 * quantum);
     }
-    EXPECT_EQ(hip_wraps, 1);
+    EXPECT_EQ(hip_wraps, 3);
 }
 
 TEST(FrequencySweepEncoder, ImpossibleStepsReanchorInsteadOfCountingAWrap) {
@@ -847,6 +851,60 @@ TEST(FrequencySweepHardware, EnabledSessionKeepsFcAndZeroGainMitWithoutFd) {
     }
     EXPECT_GT(mit, 1800);
     EXPECT_GT(enable, 0);
+}
+
+TEST(FrequencySweepHardware, DriveRequiresNewEnabledFeedbackAndLatchesTimeoutUntilDisable) {
+    using Motor = rmcs_core::hardware::device::DmMotor;
+    rmcs_executor::Component::initializing_component_name = "drive_ack_fixture";
+    PacketFixture fixture;
+    Motor motor{fixture, fixture, "/drive_ack", Motor::Config{Motor::Type::kDM8009}};
+    const auto now = std::chrono::steady_clock::time_point{};
+    const auto feedback = [](int state) {
+        std::array<std::byte, 8> bytes{};
+        bytes[0] = std::byte((state << 4) | 1);
+        return rmcs_core::hardware::device::CanPacket8{std::span<const std::byte>{bytes}};
+    };
+    EXPECT_DOUBLE_EQ(motor.angle_wrap_span(), 2. * std::numbers::pi);
+    motor.update_status(feedback(1));
+    EXPECT_EQ(Motor::command_kind(motor.generate_drive_command(5., now)), 2);
+    EXPECT_FALSE(motor.control_ready());
+    motor.update_status(feedback(1));
+    const auto torque = motor.generate_drive_command(5., now + std::chrono::milliseconds{1});
+    EXPECT_EQ(Motor::command_kind(torque), 1);
+    EXPECT_TRUE(motor.control_ready());
+    EXPECT_FALSE(Motor::command_frame_uses_pd(torque));
+    EXPECT_NEAR(motor.command_frame_torque(torque), 5., 54. / 4095.);
+    motor.update_status(feedback(0));
+    EXPECT_EQ(Motor::command_kind(motor.generate_drive_command(5., now)), 3);
+    motor.update_status(feedback(1));
+    EXPECT_EQ(Motor::command_kind(motor.generate_drive_command(5., now)), 3);
+    EXPECT_EQ(Motor::command_kind(motor.generate_drive_command(NAN, now)), 3);
+    EXPECT_EQ(Motor::command_kind(motor.generate_drive_command(5., now)), 2);
+    EXPECT_EQ(
+        Motor::command_kind(motor.generate_drive_command(5., now + std::chrono::milliseconds{100})),
+        3);
+    motor.update_status(feedback(1));
+    EXPECT_EQ(Motor::command_kind(motor.generate_drive_command(5., now)), 3);
+}
+
+TEST(FrequencySweepHardware, DriveClearsFaultOnceAndRequiresFreshAck) {
+    using Motor = rmcs_core::hardware::device::DmMotor;
+    rmcs_executor::Component::initializing_component_name = "drive_fault_fixture";
+    PacketFixture fixture;
+    Motor motor{fixture, fixture, "/drive_fault", Motor::Config{Motor::Type::kDM8009}};
+    const auto now = std::chrono::steady_clock::time_point{};
+    std::array<std::byte, 8> bytes{};
+    bytes[0] = std::byte{0x81};
+    motor.update_status(rmcs_core::hardware::device::CanPacket8{std::span<const std::byte>{bytes}});
+    EXPECT_EQ(Motor::command_kind(motor.generate_drive_command(0., now)), 4);
+    EXPECT_EQ(Motor::command_kind(motor.generate_drive_command(0., now)), 3);
+    bytes[0] = std::byte{0x01};
+    motor.update_status(rmcs_core::hardware::device::CanPacket8{std::span<const std::byte>{bytes}});
+    EXPECT_EQ(Motor::command_kind(motor.generate_drive_command(0., now)), 2);
+    bytes[0] = std::byte{0x11};
+    motor.update_status(rmcs_core::hardware::device::CanPacket8{std::span<const std::byte>{bytes}});
+    EXPECT_EQ(Motor::command_kind(motor.generate_drive_command(0., now)), 1);
+    EXPECT_TRUE(motor.control_ready());
 }
 WheelProbeConfig wheel_config() {
     WheelProbeConfig c;

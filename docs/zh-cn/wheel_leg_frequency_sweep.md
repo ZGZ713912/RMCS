@@ -282,14 +282,13 @@ DM8009 力矩常数随温度变化，大幅激励前后检查 `temperature_rotor
   β 超出 FK 表（30°–120°）时为 NaN，原始六电机 `angle` 始终有效。
 
 连续角由每个新反馈帧的角度差累加。DM MIT 位置为 ±P_MAX 内 16 位编码，
-一次回绕跳变 2·P_MAX（默认 25 rad），不是 2π；电机输出 `angle_wrap_span` 给出该值，
-主机按其取余展开。旧版按 2π 展开，每次回绕留下 8π−25≈0.133 rad 错误，
-2026-11-10 整腿转动数据中髋/膝各回绕 22–132 次，并在错误阶跃处激起 18/40 Hz 振荡。
+当前跟随 `dev/wheel_leg_real2sim@894dd720`，P_MAX=π，回绕跨度为 2π。
+电机输出 `angle_wrap_span`，主机按其取余展开；驱动寄存器必须与 YAML 映射一致。
+历史 ±12.5 rad 固件的数据仍应按其原始 25 rad 跨度分析，不要用新映射重新解码。
 单帧变化超过 π/2 视为跳变：重新锚定，`diagnostic_flags` 置位 5；运行中发生时当周期按驱动故障停止，
 随后按当前档位重新开始。连续角和膝分支属于传感器状态，双下不清除。
 驱动上电时读数为单圈值（模 2π），之后在 ±P_MAX 内计数。进程启动或 respawn 时以当时读数锚定，
-只有关节距驱动上电角不超过 P_MAX 才正确，否则留下 25 rad 的整数倍，
-按 2π 周期折算后为 0.133 rad 的整数倍，不触发跳变检测；整腿 4π 转动（12.57 rad）可能越过此界。
+启动时无法恢复进程未观察到的整圈数；当前 π 映射下，丢失整圈对应 2π 的整数倍。
 因此在参考姿态给驱动上电后再启动 RMCS；转动项目中途进程 respawn 或驱动掉电时，丢弃之后的数据并重新上电。
 初始髋膝分支按已装配 CAD 闭链选择：膝相对髋取最接近 β=70° 的 2π 分支。
 主机模型坐标为 `q_model = model_sign * q_motor + model_offset`；
@@ -304,18 +303,16 @@ DM8009 力矩常数随温度变化，大幅激励前后检查 `temperature_rotor
 双下、丢控立即关闭；活动电机反馈超时/无效当周期零输出，恢复后自动重试。
 IMU、非活动电机及驱动状态不锁存扫描退出；保留电流/力矩编码上限。
 关节扫频主机和驱动均限 **40 Nm**；端点入口两层限幅为 20 Nm。
-关节入口现使用外环位置 P + 内环速度 P（`joint_control_law: cascade_pp`），
-髋/膝的 `joint_position_kp=[40,40]` s⁻¹、`joint_velocity_kp=[4,4]` Nm·s/rad。
-两环均在 1000 Hz 反馈周期计算；两环自身不加积分或内环速度微分，负载积分另行叠加。
-速度目标为 `clip(dq_ref + 40*(q_ref-q), -8.5, 8.5)` rad/s，
-模型力矩为 `4*(dq_target-dq) + probe + load_I`，经标定符号转换后最终限幅 ±40 Nm。
-这项速度目标限幅属于级联控制器，不是实测速度越界停机；轨迹本身不自动减幅。
-不触发速度目标限幅时相当于位置 PD 160/4，保留原轨迹速度前馈。
-这些是基于原 120/4 数据的保守起始值，尚未实机验证最优性，也不能消除气簧的稳态误差。
-原单环可显式设 `joint_control_law: pd` 并配置 `joint_kp`、`joint_kd`。
+关节入口跟随最新部署改用主机位置 PD（`joint_control_law: pd`），
+髋/膝 `joint_kp=[80,80]`、`joint_kd=[1.5,1.5]`，模型力矩为
+`80*(q_ref-q) - 1.5*dq + probe + load_I`，不叠加轨迹速度前馈。
+扫频仍在 1000 Hz 更新力矩、200 Hz 更新参考；上游部署的 PD 为 200 Hz，二者采样周期不同。
+保留扫频专用的负载补偿与独立探针，最终经标定符号转换并限幅。
+旧级联算法仍可显式选择 `cascade_pp`，同时提供位置、速度增益和速度目标限幅参数。
 CSV 的 `host/joint_control_law` 为 1 时表示级联；为 0 时表示单环。
 新增每轴 `velocity_target`、`velocity_error`、`velocity_target_limited` 及两环增益记录。
-详见 `reports/wheel_leg_sweep_identification_20261027/leg_cascade_pp.md`。
+DM 每周期发送四轴命令；使能后必须收到新启用反馈才能输出力矩，默认确认超时 100 ms。
+确认超时或运行中退出启用状态后锁存关闭，撤销使能请求后才允许再次使能。
 高速参数可通过 `joint_turn_speeds_rad_s`、`joint_fast_turn_period_s` 修改，
 模式 2 的参考范围及单程时间由 `joint_knee_beta_deg`、`joint_knee_half_periods_s` 配置。
 局部力矩激励通过 `joint_probe_torque_nm` 修改。每轮启动时打印实际 `Joint excitation-v7/v8` 参数摘要；

@@ -27,6 +27,7 @@
 #include "hardware/device/actuator_latency_trace.hpp"
 #include "hardware/device/bmi088_ekf.hpp"
 #include "hardware/device/board_clock_lifter.hpp"
+#include "hardware/device/buffercap.hpp"
 #include "hardware/device/can_packet.hpp"
 #include "hardware/device/dji_motor.hpp"
 #include "hardware/device/dm_motor.hpp"
@@ -35,6 +36,7 @@
 #include "hardware/device/lk_motor_drive.hpp"
 #include "hardware/device/remote_control.hpp"
 #include "hardware/device/supercap.hpp"
+#include "hardware/device/tof.hpp"
 #include "hardware/device/wheel_leg_sensor_snapshot.hpp"
 #include "hardware/util/wheel_leg_drive.hpp"
 #include "hardware/util/wheel_leg_latency_gate.hpp"
@@ -143,7 +145,6 @@ private:
     };
     struct BottomBoard final : librmcs::board::RmcsBoardLite::Callback {
         using Clock = std::chrono::steady_clock;
-        using Action = WheelLegDmCommandScheduler::Action;
         BottomBoard(WheelLeg& status, rmcs_executor::Component& command, const std::string& serial)
             : status_(status)
             , wheel_motors_(
@@ -158,6 +159,9 @@ private:
             , gimbal_yaw_motor_(status, command, "/gimbal/yaw")
             , feeder_motor_(status, command, "/gimbal/bullet_feeder")
             , supercap_(status, command)
+            , buffercap_(status)
+            , left_tof_(status, "/chassis/tof/left")
+            , right_tof_(status, "/chassis/tof/right")
             // Chassis BMI088: mounted rotated 180 degrees about body Y, so the
             // sensor axes read (-x, y, -z) relative to the body frame.
             , bmi088_(
@@ -165,6 +169,7 @@ private:
                       .body_to_sensor =
                           Eigen::AngleAxisd{std::numbers::pi, Eigen::Vector3d::UnitY()}
                               .toRotationMatrix(),
+                      .sensor_position_body_m = {0., 0., -.124},
                   }) {
             status.register_output(
                 "/wheel_leg/imu/quaternion", imu_quaternion_, Eigen::Quaterniond::Identity());
@@ -285,6 +290,9 @@ private:
             gimbal_yaw_phase_.store(gimbal_yaw_scheduler_.phase(), std::memory_order::relaxed);
             feeder_motor_.update_status();
             supercap_.update_status();
+            buffercap_.update_status();
+            left_tof_.update_status();
+            right_tof_.update_status();
             constexpr std::array receive_order{2, 4, 3, 5, 0, 1};
             for (std::size_t i = 0; i < receive_order.size(); ++i) {
                 const auto& sample = motor_feedback_[receive_order[i]].latest();
@@ -298,13 +306,15 @@ private:
             *feedback_fresh_output_ = fresh;
             update_feedback_warning();
             const int selected = identification_side_.ready() ? *identification_side_ : -1;
-            const bool ready = selected >= 0 && selected < 2
-                                 ? enabled_[selected] && mit_sent_[selected]
-                                       && wheel_leg_dm_pair_enabled(pair_feedback(selected))
-                                 : available && enabled_[0] && enabled_[1] && mit_sent_[0]
-                                       && mit_sent_[1]
-                                       && wheel_leg_dm_pair_enabled(pair_feedback(0))
-                                       && wheel_leg_dm_pair_enabled(pair_feedback(1));
+            const bool ready =
+                selected >= 0 && selected < 2
+                    ? hip_motors_[selected].control_ready()
+                          && knee_motors_[selected].control_ready()
+                          && wheel_leg_dm_pair_enabled(pair_feedback(selected))
+                    : available && hip_motors_[0].control_ready() && hip_motors_[1].control_ready()
+                          && knee_motors_[0].control_ready() && knee_motors_[1].control_ready()
+                          && wheel_leg_dm_pair_enabled(pair_feedback(0))
+                          && wheel_leg_dm_pair_enabled(pair_feedback(1));
             if (ready_ && !ready && requested_snapshot_.load(std::memory_order_relaxed))
                 RCLCPP_WARN(
                     status_.get_logger(), "WheelLeg drive readiness lost: %s",
@@ -382,8 +392,6 @@ private:
             for (int side = 0; side < 2; ++side)
                 if (enabled_[side] != requests[side])
                     mit_sent_[side] = false;
-            auto actions = normal_action_gate_.apply(
-                command_schedulers_.next(requests, down_edge), requests, pairs);
             const bool wheel_allowed =
                 wheel_identification ? requested
                                      : !joint_identification && requested && mit_sent_[0]
@@ -433,39 +441,33 @@ private:
                 if (auto packet = lk_command(gimbal_yaw_motor_, gimbal_action))
                     builder.can_transmit(
                         Spec::kCans.kCan3, {.can_id = 0x141, .can_data = packet->as_bytes()});
-                WheelLegDmSideSchedulers::dispatch(
-                    actions, {0, 2, 1, 3}, [&](std::size_t axis, Action action) {
-                        const auto side = axis / 2;
-                        const auto& motor = axis % 2 == 0 ? hip_motors_[side] : knee_motors_[side];
-                        auto packet = joint_command(
-                            motor, action,
-                            joint_identification ? pairs[side].available : available);
-                        builder.can_transmit(
-                            axis % 2 == 0 ? Spec::kCans.kCan1 : Spec::kCans.kCan2,
-                            {.can_id = motor.send_id(), .can_data = packet.as_bytes()});
-                        const bool torque_frame = action != Action::kClearError
-                                               && action != Action::kEnable
-                                               && action != Action::kDisable;
-                        *tx_kind_[axis] = torque_frame               ? 1
-                                        : action == Action::kEnable  ? 2
-                                        : action == Action::kDisable ? 3
-                                                                     : 4;
-                        *tx_torque_[axis] = torque_frame ? motor.command_frame_torque(packet)
-                                                         : std::numeric_limits<double>::quiet_NaN();
-                        *tx_ns_[axis] = static_cast<std::uint64_t>(now_ns());
-                        ++*tx_sequence_[axis];
-                        if (latency_trace_)
-                            latency_trace_->push(
-                                {.event = 1,
-                                 .axis = static_cast<int>(axis),
-                                 .code = *tx_kind_[axis],
-                                 .sequence = *tx_sequence_[axis],
-                                 .steady_ns = *tx_ns_[axis],
-                                 .value = *tx_torque_[axis]});
-                    });
+                for (const auto axis : std::array<std::size_t, 4>{0, 2, 1, 3}) {
+                    const auto side = axis / 2;
+                    auto& motor = axis % 2 == 0 ? hip_motors_[side] : knee_motors_[side];
+                    auto packet = motor.generate_drive_command(
+                        requests[side] ? motor.control_torque()
+                                       : std::numeric_limits<double>::quiet_NaN());
+                    builder.can_transmit(
+                        axis % 2 == 0 ? Spec::kCans.kCan1 : Spec::kCans.kCan2,
+                        {.can_id = motor.send_id(), .can_data = packet.as_bytes()});
+                    *tx_kind_[axis] = device::DmMotor::command_kind(packet);
+                    const bool torque_frame = *tx_kind_[axis] == 1;
+                    *tx_torque_[axis] = torque_frame ? motor.command_frame_torque(packet)
+                                                     : std::numeric_limits<double>::quiet_NaN();
+                    *tx_ns_[axis] = static_cast<std::uint64_t>(now_ns());
+                    ++*tx_sequence_[axis];
+                    if (latency_trace_)
+                        latency_trace_->push(
+                            {.event = 1,
+                             .axis = static_cast<int>(axis),
+                             .code = *tx_kind_[axis],
+                             .sequence = *tx_sequence_[axis],
+                             .steady_ns = *tx_ns_[axis],
+                             .value = *tx_torque_[axis]});
+                }
                 for (int side = 0; side < 2; ++side) {
-                    if (requests[side] && actions[side] == Action::kMit)
-                        mit_sent_[side] = true;
+                    mit_sent_[side] =
+                        hip_motors_[side].control_ready() && knee_motors_[side].control_ready();
                     enabled_[side] = requests[side];
                 }
             }
@@ -701,19 +703,14 @@ private:
                 wheel_leg_feedback_available(
                     now_ns, motor_last_ns_[2 + side], motor_last_ns_[4 + side])};
         }
-        static device::CanPacket8
-            joint_command(const device::DmMotor& motor, Action action, bool available) {
-            if (action == Action::kClearError)
-                return motor.clear_error_command();
-            if (action == Action::kEnable)
-                return motor.enable_command();
-            if (action == Action::kDisable)
-                return motor.disable_command();
-            return motor.generate_command(
-                action == Action::kMit && available ? motor.control_torque() : 0.);
-        }
         void can_receive_callback(const Spec::Can& can, const View::Can& data) override {
-            if (data.is_extended_can_id || data.is_remote_transmission || data.can_data.size() != 8)
+            if (data.is_extended_can_id || data.is_remote_transmission)
+                return;
+            if (can == Spec::kCans.kCan0 && data.can_id == 0x182) {
+                buffercap_.store_status(data.can_data);
+                return;
+            }
+            if (data.can_data.size() != 8)
                 return;
             if (can == Spec::kCans.kCan0) {
                 // The supercap answers on CAN0 with its own status frame.
@@ -721,9 +718,14 @@ private:
                     supercap_.store_status(data.can_data);
                 else if (!store_motor_feedback(wheel_motors_, 0, data))
                     feeder_motor_.match_then_store_status(data.can_id, data.can_data);
-            } else if (can == Spec::kCans.kCan1)
-                store_motor_feedback(hip_motors_, 2, data);
-            else if (can == Spec::kCans.kCan2)
+            } else if (can == Spec::kCans.kCan1) {
+                if (data.can_id == 0x205)
+                    left_tof_.store_status(data.can_data);
+                else if (data.can_id == 0x206)
+                    right_tof_.store_status(data.can_data);
+                else
+                    store_motor_feedback(hip_motors_, 2, data);
+            } else if (can == Spec::kCans.kCan2)
                 store_motor_feedback(knee_motors_, 4, data);
             else if (can == Spec::kCans.kCan3 && data.can_id == 0x141) {
                 if (gimbal_yaw_motor_.store_error_status(data.can_data))
@@ -748,6 +750,9 @@ private:
             const auto torque_max = status.get_parameter("dm_mit_torque_max").as_double_array();
             const auto torque_limit =
                 status.get_parameter("dm_control_torque_max").as_double_array();
+            const double arming_ms = status.get_parameter_or("dm_arming_timeout_ms", 100.);
+            if (!std::isfinite(arming_ms) || arming_ms < 1. || arming_ms > 1000.)
+                throw std::invalid_argument("Invalid DM arming timeout");
             const auto valid_ranges = [](const auto& values) {
                 return values.size() == 4 && std::ranges::all_of(values, [](double value) {
                            return std::isfinite(value) && value > 0.0;
@@ -774,6 +779,7 @@ private:
                         .set_feedback_id(static_cast<std::uint16_t>(feedback_ids[index]))
                         .set_limits(position_max[index], velocity_max[index], torque_max[index])
                         .set_control_torque_max(torque_limit[index])
+                        .set_arming_timeout(std::chrono::milliseconds{static_cast<long>(arming_ms)})
                         .set_reversed());
             };
             for (std::size_t side = 0; side < kMotorIds.size(); ++side) {
@@ -945,6 +951,8 @@ private:
         std::uint8_t gimbal_yaw_last_error_ = 0;
         device::DjiMotor feeder_motor_;
         device::Supercap supercap_;
+        device::Buffercap buffercap_;
+        device::Tof left_tof_, right_tof_;
         device::Dr16 dr16_;
         rmcs_utility::RingBuffer<std::byte> referee_ring_buffer_receive_{256};
         OutputInterface<rmcs_msgs::SerialInterface> referee_serial_;
@@ -974,8 +982,6 @@ private:
         std::array<bool, 2> enabled_{}, mit_sent_{};
         bool ready_ = false;
         std::atomic<bool> requested_snapshot_{false};
-        WheelLegDmSideSchedulers command_schedulers_;
-        WheelLegNormalActionGate normal_action_gate_;
         enum class FeedbackWarningState { kFresh, kMissing, kStale };
         FeedbackWarningState feedback_warning_state_ = FeedbackWarningState::kFresh;
         bool previous_both_down_ = false;

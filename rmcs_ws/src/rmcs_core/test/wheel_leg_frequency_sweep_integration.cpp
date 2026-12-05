@@ -33,7 +33,7 @@ using namespace rmcs_core::controller::identification;
 using rmcs_msgs::Switch;
 using namespace std::chrono_literals;
 constexpr int kind = RMCS_SWEEP_KIND, selected = RMCS_SWEEP_SIDE;
-constexpr double kWrapSpan = 25.0; // 2 * dm_mit_position_max
+constexpr double kWrapSpan = 2. * std::numbers::pi;
 
 std::uint64_t steady_ns() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -519,7 +519,7 @@ TEST(FrequencySweepIntegration, DeployedYamlGraphRemoteStopsDiagnosticsAndEveryT
                     0);
         }
         if (kind == 2) {
-            EXPECT_EQ(row[column("/wheel_leg/sweep/host/joint_control_law")], "1");
+            EXPECT_EQ(row[column("/wheel_leg/sweep/host/joint_control_law")], "0");
             for (std::size_t i = 0; i < 4; ++i) {
                 const auto prefix = std::string{"/wheel_leg/sweep/"} + kAxisNames[i];
                 const double target = std::stod(row[column(prefix + "/velocity_target")]);
@@ -527,9 +527,9 @@ TEST(FrequencySweepIntegration, DeployedYamlGraphRemoteStopsDiagnosticsAndEveryT
                 if (row[reference] == "0" || static_cast<int>(i / 2) != selected)
                     EXPECT_DOUBLE_EQ(target, 0.0);
                 else {
-                    const double error = target - std::stod(row[column(prefix + "/model_velocity")]);
-                    EXPECT_NEAR(std::stod(row[column(prefix + "/velocity_error")]), error, 1e-9);
-                    const double effort = 4.0 * error
+                    const double error = std::stod(row[column(prefix + "/tracking_error")]);
+                    const double effort = 80.0 * error
+                                        - 1.5 * std::stod(row[column(prefix + "/model_velocity")])
                                         + std::stod(row[column(prefix + "/probe_torque_model")]);
                     // Calibration is J=-I; commands and preclip are API-frame Nm.
                     EXPECT_NEAR(std::stod(row[column(prefix + "/torque_preclip")]), -effort, 1e-8);
