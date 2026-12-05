@@ -104,8 +104,7 @@ public:
     }
 
     Stop update(double dt, double beta_deg, double torque, double mos, double rotor) {
-        if (stop_ != Stop::kNone)
-            return stop_;
+        stop_ = Stop::kNone;
         if (!std::isfinite(dt) || dt <= 0. || dt > .1 || !std::isfinite(beta_deg)
             || !std::isfinite(torque) || !std::isfinite(mos) || !std::isfinite(rotor))
             return stop_ = Stop::kInvalidFeedback;

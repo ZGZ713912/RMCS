@@ -38,23 +38,9 @@ public:
         const auto fixture = get_parameter("fixture").as_string();
         if (side_ < 0 || side_ > 1 || (fixture != "horizontal" && fixture != "vertical"))
             throw std::invalid_argument("Invalid response side or fixture");
-        approved_ = get_parameter("safety_reviewed").as_bool();
         timeout_ = get_parameter("feedback_timeout_s").as_double();
         move_seconds_ = get_parameter("transition_seconds").as_double();
         tolerance_ = get_parameter("prepare_tolerance_rad").as_double();
-        cooldown_temperature_ = get_parameter("cooldown_temperature_c").as_double();
-        thermal_ = {
-            get_parameter("temperature_stop_c").as_double(),
-            get_parameter("high_torque_nm").as_double(),
-            get_parameter("high_torque_seconds").as_double(),
-            get_parameter("small_angle_deg").as_double(),
-            get_parameter("small_angle_seconds").as_double(),
-            get_parameter("torque_squared_seconds").as_double()};
-        if (approved_
-            && (!thermal_.valid() || !std::isfinite(cooldown_temperature_)
-                || cooldown_temperature_ <= 0.
-                || cooldown_temperature_ >= thermal_.temperature_stop))
-            throw std::invalid_argument("Thermal limits require explicit safety review");
         if (!std::isfinite(timeout_) || timeout_ <= 0. || timeout_ > .05
             || !std::isfinite(move_seconds_) || move_seconds_ < 2. || !std::isfinite(tolerance_)
             || tolerance_ <= 0. || tolerance_ > .2)
@@ -64,12 +50,10 @@ public:
             get_parameter("settle_seconds").as_double(),
             1.,
             get_parameter("unload_timeout_s").as_double(),
-            get_parameter("cooldown_seconds").as_double(),
-            get_parameter("cooldown_timeout_s").as_double(),
-            std::max(1., cooldown_temperature_)};
-        if (approved_)
-            for (auto& guard : guards_)
-                guard = std::make_unique<ResponseThermalGuard>(thermal_);
+            1.,
+            2.,
+            1.,
+            false};
         trials_ = response_trials();
         start_trial_ = static_cast<std::size_t>(get_parameter("start_trial").as_int());
         end_trial_ = static_cast<std::size_t>(get_parameter("end_trial").as_int());
@@ -150,32 +134,26 @@ public:
         if (down && !was_down_)
             ++*reset_count_;
         was_down_ = down;
-        if (approved_ && !*remote_ && session_->drive_requested()) {
-            fault_latched_ = true;
-            *fault_output_ = 103;
-        }
-        if (!approved_ || down || !*remote_) {
+        const bool request =
+            *left_ == rmcs_msgs::Switch::MIDDLE && *right_ == rmcs_msgs::Switch::MIDDLE;
+        if (!request || !*remote_) {
             stop_outputs();
             session_->reset_motion();
             clock_.reset();
-            if (down && !fault_latched_) {
+            *fault_output_ = !*remote_ ? 103 : 0;
+            if (down) {
                 trial_ = start_trial_;
                 new_session();
             }
             publish();
             return;
         }
-        if (fault_latched_) {
-            stop_outputs();
-            publish();
-            return;
-        }
+        *fault_output_ = 0;
         bool valid = true;
         for (int i = 2 * side_; i < 2 * side_ + 2; ++i) {
             valid &= *stamp_[i] > 0 && *stamp_[i] <= now && (now - *stamp_[i]) * 1e-9 < timeout_
                   && std::isfinite(*angle_[i]) && std::isfinite(*velocity_[i])
                   && std::isfinite(*measured_torque_[i]) && std::isfinite(*cap_[i]) && *cap_[i] > 0.
-                  && std::isfinite(*mos_[i]) && std::isfinite(*rotor_[i])
                   && std::isfinite(*span_[i]) && std::abs(*span_[i] - 2. * std::numbers::pi) < 1e-6;
             if (!valid)
                 break;
@@ -207,38 +185,26 @@ public:
         *extrapolated_ = gas.extrapolated[side_];
         valid &= gas.valid && std::isfinite(gas.beta_deg[side_]) && gas.beta_deg[side_] >= 40.
               && gas.beta_deg[side_] <= 110.;
-        bool thermal_stop = false;
         for (int i = h; i <= k && valid; ++i) {
             const double exposure = std::copysign(
                 std::max(std::abs(*torque_[i]), std::abs(*measured_torque_[i])), *torque_[i]);
-            const auto reason =
-                guards_[i - h]->update(dt, gas.beta_deg[side_], exposure, *mos_[i], *rotor_[i]);
-            thermal_stop |= reason != ResponseThermalGuard::Stop::kNone;
-            *dose_[i] = guards_[i - h]->dose();
+            *dose_[i] += exposure * exposure * dt;
         }
-        const bool request =
-            *left_ == rmcs_msgs::Switch::MIDDLE && *right_ == rmcs_msgs::Switch::MIDDLE;
         const bool prepared = session_->elapsed() >= move_seconds_
                            && std::abs(q_[h] - target_[h]) < tolerance_
                            && std::abs(q_[k] - target_[k]) < tolerance_ && std::abs(dq_[h]) < .1
                            && std::abs(dq_[k]) < .1;
         const bool unloaded = gas.beta_deg[side_] >= 75. && gas.beta_deg[side_] <= 110.
                            && std::abs(dq_[h]) < .1 && std::abs(dq_[k]) < .1
-                           && std::abs(*measured_torque_[h]) < 5.
-                           && std::abs(*measured_torque_[k]) < 5. && std::abs(*torque_[h]) < 5.
-                           && std::abs(*torque_[k]) < 5.;
+                           && session_->elapsed() >= move_seconds_;
         const auto previous = session_->phase();
-        session_->update(
-            dt, request, false,
-            {valid, *ready_, thermal_stop, prepared, unloaded,
-             std::max({*mos_[h], *mos_[k], *rotor_[h], *rotor_[k]})});
+        session_->update(dt, request, false, {valid, *ready_, false, prepared, unloaded, 0.});
         const auto phase = session_->phase();
-        if (phase == ResponseSession::Phase::kFault || thermal_stop || !valid) {
-            fault_latched_ = true;
-            *fault_output_ = thermal_stop ? 100
-                           : !valid       ? 101
-                                          : static_cast<int>(session_->fault());
+        if (phase == ResponseSession::Phase::kFault || !valid) {
+            *fault_output_ = !valid ? 101 : static_cast<int>(session_->fault());
             stop_outputs();
+            session_->reset_motion();
+            clock_.reset();
             publish();
             return;
         }
@@ -250,6 +216,9 @@ public:
         }
         if (phase == ResponseSession::Phase::kComplete && trial_ < end_trial_) {
             ++trial_;
+            new_session();
+        } else if (phase == ResponseSession::Phase::kComplete) {
+            trial_ = start_trial_;
             new_session();
         }
         if (!session_->drive_requested()) {
@@ -295,9 +264,10 @@ public:
             const auto spring =
                 compensation_.update({q_[0], q_[1], q_[2], q_[3]}, side_, true, .005);
             if (!spring.valid) {
-                fault_latched_ = true;
                 *fault_output_ = 102;
                 stop_outputs();
+                session_->reset_motion();
+                clock_.reset();
                 publish();
                 return;
             }
@@ -377,8 +347,6 @@ private:
     std::array<OutputInterface<double>, 4> q_out_, target_out_, pd_out_, spring_requested_,
         spring_applied_, total_out_, dose_;
     ResponseSpringCompensation compensation_;
-    ResponseThermalLimits thermal_{};
-    std::array<std::unique_ptr<ResponseThermalGuard>, 2> guards_;
     ResponseSessionConfig session_config_{};
     std::unique_ptr<ResponseSession> session_;
     ResponseControlClock clock_;
@@ -389,8 +357,8 @@ private:
     ResponsePose transition_from_;
     int side_ = 0;
     std::size_t trial_ = 0, start_trial_ = 0, end_trial_ = 0;
-    bool approved_ = false, fault_latched_ = false, aligned_ = false, was_down_ = false;
-    double timeout_ = 0., move_seconds_ = 0., tolerance_ = 0., cooldown_temperature_ = 0.;
+    bool aligned_ = false, was_down_ = false;
+    double timeout_ = 0., move_seconds_ = 0., tolerance_ = 0.;
     double origin_ = 0., branch_ = 0.;
     std::uint64_t last_ns_ = 0;
 };

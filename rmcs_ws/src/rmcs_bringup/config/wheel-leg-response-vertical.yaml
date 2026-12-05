@@ -1,5 +1,6 @@
 response:
   ros__parameters:
+    side: 0
     fixture: vertical
     spring_gain: 0.0
 response_collector:

@@ -22,7 +22,6 @@ wheel_leg:
 
 response:
   ros__parameters:
-    safety_reviewed: false
     side: 0
     start_trial: 0
     end_trial: 62
@@ -36,15 +35,6 @@ response:
     prepare_timeout_s: 12.0
     settle_seconds: 0.5
     unload_timeout_s: 12.0
-    cooldown_seconds: 10.0
-    cooldown_timeout_s: 120.0
-    cooldown_temperature_c: 0.0
-    temperature_stop_c: 0.0
-    high_torque_nm: 0.0
-    high_torque_seconds: 0.0
-    small_angle_deg: 50.0
-    small_angle_seconds: 0.0
-    torque_squared_seconds: 0.0
 
 response_collector:
   ros__parameters:

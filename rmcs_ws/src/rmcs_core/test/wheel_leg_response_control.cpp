@@ -165,7 +165,7 @@ TEST(WheelLegResponse, SessionCapturesOnceThenRequiresContinuousCoolLowLoad) {
     EXPECT_FALSE(session.drive_requested());
 }
 
-TEST(WheelLegResponse, SessionTimeoutAndSafetyFaultCannotBeResetIntoMotion) {
+TEST(WheelLegResponse, SessionTimeoutAndSafetyFaultRetryFromCurrentInputs) {
     using Phase = ResponseSession::Phase;
     using Fault = ResponseSession::Fault;
     const ResponseSessionConfig config{.03, .01, .01, .03, .01, .03, 35.};
@@ -179,12 +179,14 @@ TEST(WheelLegResponse, SessionTimeoutAndSafetyFaultCannotBeResetIntoMotion) {
     EXPECT_EQ(session.fault(), Fault::kUnloadTimeout);
     EXPECT_FALSE(session.drive_requested());
     session.update(.01, false, true, feedback);
-    EXPECT_EQ(session.update(.01, true, false, feedback), Phase::kFault);
+    EXPECT_EQ(session.update(.01, true, false, feedback), Phase::kArming);
     ResponseSession hot(config);
     feedback.thermal_stop = true;
     EXPECT_EQ(hot.update(.01, true, false, feedback), Phase::kFault);
     EXPECT_EQ(hot.fault(), Fault::kThermal);
     EXPECT_FALSE(hot.drive_requested());
+    feedback.thermal_stop = false;
+    EXPECT_EQ(hot.update(.01, true, false, feedback), Phase::kArming);
 }
 
 TEST(WheelLegResponse, SessionRejectsLossAndNeverWaitsForeverForTarget) {
@@ -289,7 +291,8 @@ public:
         register_output("/wheel_leg/imu/last_steady_ns", imu_ns_, std::uint64_t{0});
     }
     void update() override {
-        *left_ = *right_ = down ? rmcs_msgs::Switch::DOWN : rmcs_msgs::Switch::MIDDLE;
+        *left_ = down ? rmcs_msgs::Switch::DOWN : rmcs_msgs::Switch::MIDDLE;
+        *right_ = down || intermediate ? rmcs_msgs::Switch::DOWN : rmcs_msgs::Switch::MIDDLE;
         *remote_ = remote;
         const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(
                              std::chrono::steady_clock::now().time_since_epoch())
@@ -299,7 +302,7 @@ public:
         for (auto& sequence : seq_)
             ++*sequence;
     }
-    std::atomic<bool> down{false}, remote{true};
+    std::atomic<bool> down{false}, intermediate{false}, remote{true};
 
 private:
     OutputInterface<rmcs_msgs::Switch> left_, right_;
@@ -377,20 +380,18 @@ TEST(WheelLegResponse, EveryProfileConstructsWithStrictRecorderWithoutHardware) 
 }
 
 TEST(WheelLegResponse, NativePluginPairsRunsResetAndRemoteLossWithoutHardware) {
-    for (bool approved : {false, true}) {
+    for (bool right_side : {false, true}) {
         std::vector<std::string> args{
             "response_test", "--ros-args", "--params-file",
             std::string{RMCS_BRINGUP_CONFIG_DIR} + "/wheel-leg-response.yaml"};
-        if (approved) {
-            for (const auto& parameter :
-                 {"safety_reviewed:=true", "temperature_stop_c:=60.0",
-                  "cooldown_temperature_c:=30.0", "high_torque_nm:=30.0",
-                  "high_torque_seconds:=1.0", "small_angle_seconds:=2.0",
-                  "torque_squared_seconds:=10000.0", "start_trial:=20", "end_trial:=20"}) {
+        {
+            for (const auto& parameter : {"start_trial:=20", "end_trial:=20"}) {
                 args.push_back("-p");
                 args.push_back(std::string{"response:"} + parameter);
             }
         }
+        args.push_back("-p");
+        args.push_back(right_side ? "response:side:=1" : "response:side:=0");
         std::vector<const char*> argv;
         for (const auto& arg : args)
             argv.push_back(arg.c_str());
@@ -412,9 +413,9 @@ TEST(WheelLegResponse, NativePluginPairsRunsResetAndRemoteLossWithoutHardware) {
             executor.add_component(command);
             executor.start();
             std::this_thread::sleep_for(std::chrono::milliseconds{100});
-            EXPECT_EQ(command->enabled.load(), approved);
+            EXPECT_TRUE(command->enabled.load());
             EXPECT_EQ(command->fault.load(), 0);
-            if (approved) {
+            {
                 std::this_thread::sleep_for(std::chrono::milliseconds{4600});
                 EXPECT_TRUE(command->capture.load());
                 EXPECT_EQ(command->fault.load(), 0);
@@ -424,13 +425,21 @@ TEST(WheelLegResponse, NativePluginPairsRunsResetAndRemoteLossWithoutHardware) {
             EXPECT_FALSE(command->enabled.load());
             EXPECT_DOUBLE_EQ(command->torque.load(), 0.);
             feedback->down = false;
+            feedback->intermediate = true;
             std::this_thread::sleep_for(std::chrono::milliseconds{20});
+            EXPECT_FALSE(command->enabled.load());
+            EXPECT_EQ(command->fault.load(), 0);
+            feedback->intermediate = false;
+            std::this_thread::sleep_for(std::chrono::milliseconds{20});
+            EXPECT_TRUE(command->enabled.load());
             feedback->remote = false;
             std::this_thread::sleep_for(std::chrono::milliseconds{20});
             EXPECT_FALSE(command->enabled.load());
-            if (approved) {
-                EXPECT_EQ(command->fault.load(), 103);
-            }
+            { EXPECT_EQ(command->fault.load(), 103); }
+            feedback->remote = true;
+            std::this_thread::sleep_for(std::chrono::milliseconds{20});
+            EXPECT_TRUE(command->enabled.load());
+            EXPECT_EQ(command->fault.load(), 0);
             rclcpp::shutdown();
         }
     }

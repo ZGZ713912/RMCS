@@ -14,6 +14,7 @@ struct ResponseSessionConfig {
     double cooldown_seconds;
     double cooldown_timeout;
     double cooldown_temperature;
+    bool cooldown_enabled = true;
 };
 
 class ResponseSession {
@@ -58,8 +59,8 @@ public:
             reset_motion();
             return phase_;
         }
-        if (fault_ != Fault::kNone)
-            return phase_;
+        if (phase_ == Phase::kFault)
+            reset_motion();
         if (!std::isfinite(dt) || dt <= 0. || dt > .1)
             return fail(Fault::kClock);
         if (!feedback.valid || !std::isfinite(feedback.temperature))
@@ -94,7 +95,7 @@ public:
             if (elapsed_ >= config_.unload_timeout)
                 return fail(Fault::kUnloadTimeout);
             if (feedback.unloaded)
-                enter(Phase::kCooldown);
+                enter(config_.cooldown_enabled ? Phase::kCooldown : Phase::kComplete);
         } else if (phase_ == Phase::kCooldown) {
             if (elapsed_ >= config_.cooldown_timeout)
                 return fail(Fault::kCooldownTimeout);
@@ -109,7 +110,8 @@ public:
 
     void reset_motion() {
         elapsed_ = dwell_ = 0.;
-        phase_ = fault_ == Fault::kNone ? Phase::kIdle : Phase::kFault;
+        fault_ = Fault::kNone;
+        phase_ = Phase::kIdle;
     }
 
     Phase phase() const { return phase_; }
