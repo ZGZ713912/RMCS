@@ -44,7 +44,7 @@ class MyLaunchDescriptionEntity(LaunchDescriptionEntity):
                         robot_name + ".yaml",
                     ),
                 ],
-                respawn=True,
+                respawn=robot_name != "wheel-leg-joints-turn-sweep",
                 respawn_delay=1.0,
                 output="log",  # stdout and stderr are logged to launch log file and stderr to the screen.
             )

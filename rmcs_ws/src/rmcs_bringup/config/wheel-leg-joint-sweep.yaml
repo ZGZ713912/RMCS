@@ -1,0 +1,167 @@
+# Bench configuration for a supported chassis with the wheels off the ground.
+# Cycle both DR16 switches down, then both to middle to run another trial.
+rmcs_executor:
+  ros__parameters:
+    update_rate: 1000.0
+    components:
+      - rmcs_core::hardware::WheelLeg -> wheel_leg
+      - rmcs_core::controller::chassis::WheelLegStateEstimator -> wheel_leg_state_estimator
+      - rmcs_core::controller::identification::WheelLegJointSweepController -> wheel_leg_joint_sweep
+      - rmcs_core::broadcaster::ValueBroadcaster -> value_broadcaster
+      - rmcs_core::debug::ValueCollector -> value_collector
+
+wheel_leg:
+  ros__parameters:
+    board_serial_bottom_board: AF-CBB3-7053-32C5-F3B5-B460-A786-DA9A-1FF1
+    board_serial_gimbal_board: AF-46C7-7B12-9364-64F6-D95A-E4F4-9299-1B75
+    yaw_motor_zero_point: 58379
+    pitch_motor_zero_point: 12637
+    dm_arming_timeout_ms: 100.0
+    motor_feedback_timeout_ms: 20.0
+    gimbal_drive_enabled: false
+
+wheel_leg_joint_sweep:
+  ros__parameters:
+    side: right # Only this leg is enabled.
+    joints: [hip, knee] # For a single-joint sweep, the other joint on this leg holds position.
+    mode: position_pd # position_pd or torque_open_loop
+    pair_phase: anti_phase # Use opposite phase to excite gas-spring compression.
+    # Upright, fixed chassis. The center is halfway between the mechanical stops in motor coordinates.
+    # Model angles and holding efforts are in left hip, left knee, right hip, right knee order.
+    center_angles_rad: [-0.385165, 0.258526, 0.385171, -0.258560]
+    # CAD gravity and nominal spring load at 75 deg, scaled by the signed knee-hip difference.
+    holding_torque_nm: [19.0819, -18.3120, -19.0823, 18.3122]
+    holding_torque_scale:
+      delta_rad: [-0.140870, 0.001584, 0.258957, 0.493212, 0.713375, 0.924367, 1.129099, 1.329404, 1.428293]
+      factor: [0.746355, 0.842154, 0.950536, 0.991115, 1.0, 0.965763, 0.903763, 0.792358, 0.702527]
+    # The mechanical stops correspond to 40 and 110 deg of physical knee included angle.
+    # Order is left min/max then right min/max. The right motor-angle difference has reversed sign.
+    relative_delta_bounds_rad: [-0.140893, 1.428276, -0.140847, 1.428310]
+    hip_kp: 135.0
+    hip_kd: 4.8
+    knee_kp: 125.0
+    knee_kd: 4.0
+    # Amplitudes and optional open-loop bias use model signs in hip, knee order.
+    position_amplitude_rad: [0.42, 0.42]
+    torque_amplitude_nm: [0.90, 1.20]
+    # A separate Isaac Sim right-knee torque pilot used 4.5 N·m at 4, 5 and 6 Hz,
+    # with 4 s per step, +18.3122 N·m bias and a constant amplitude multiplier of 1.0.
+    # Omit torque_bias_nm to use the last limited PD torque after settling.
+    # torque_bias_nm: [0.0, 0.0]
+    max_torque_nm: 28.0
+    torque_slew_rate_nm_s: 180.0 # Limit each drive command at the executor rate.
+    alignment_torque_slew_rate_nm_s: 1500.0 # Ramp in the holding load through pose settling.
+    max_travel_rad: 0.56 # Per joint during excitation, relative to the settled sweep start pose.
+    max_speed_rad_s: 5.0
+    alignment_speed_rad_s: 0.30
+    settle_position_rad: 0.07 # Allow the residual from joint stiction after alignment.
+    settle_speed_rad_s: 0.15
+    settle_duration_s: 0.30
+    settle_timeout_s: 5.0
+    arming_timeout_s: 0.15
+    feedback_timeout_ms: 20.0
+    transition_s: 0.25
+    sweep:
+      waveform: sine
+      duration_s: 96.0
+      step_duration_s: 8.0
+      frequency: {start_hz: 0.5, end_hz: 6.0, step_hz: 0.5}
+      # Check full travel at 0.5 Hz, then reduce amplitude in steps at higher frequencies.
+      amplitude: {start: 1.0, end: 0.07, step: 0.29}
+
+value_broadcaster:
+  ros__parameters:
+    forward_list:
+      - /wheel_leg/left_hip_joint/angle
+      - /wheel_leg/left_hip_joint/velocity
+      - /wheel_leg/left_hip_joint/torque
+      - /wheel_leg/left_hip_joint/control_torque
+      - /wheel_leg/left_knee_joint/angle
+      - /wheel_leg/left_knee_joint/velocity
+      - /wheel_leg/left_knee_joint/torque
+      - /wheel_leg/left_knee_joint/control_torque
+      - /wheel_leg/right_hip_joint/angle
+      - /wheel_leg/right_hip_joint/velocity
+      - /wheel_leg/right_hip_joint/torque
+      - /wheel_leg/right_hip_joint/control_torque
+      - /wheel_leg/right_knee_joint/angle
+      - /wheel_leg/right_knee_joint/velocity
+      - /wheel_leg/right_knee_joint/torque
+      - /wheel_leg/right_knee_joint/control_torque
+      - /chassis/voltage
+      - /chassis/supercap/voltage
+      - /chassis/buffercap/voltage
+
+value_collector:
+  ros__parameters:
+    csv_path: /tmp/wheel_leg_joint_sweep_<timestamp>.csv
+    write_interval: 1
+    flush_interval: 200
+    signals:
+      - /predefined/timestamp
+      - /predefined/update_count
+      - /wheel_leg/sweep/run_id
+      # State: 0 disabled, 1 arming, 2 aligning, 3 sweeping, 4 returning, 5 complete, 6 fault.
+      - /wheel_leg/sweep/state
+      # Fault 7 indicates lost or invalid remote switch input.
+      - /wheel_leg/sweep/fault
+      # Switch encoding: 0 unknown, 1 up, 2 down, 3 middle.
+      - /wheel_leg/sweep/remote_left
+      - /wheel_leg/sweep/remote_right
+      - /wheel_leg/sweep/elapsed_s
+      - /wheel_leg/sweep/frequency_hz
+      - /wheel_leg/sweep/envelope
+      - /wheel_leg/sweep/torque_open_loop
+      - /wheel_leg/state/position
+      - /wheel_leg/state/velocity
+      - /chassis/voltage
+      - /chassis/supercap/voltage
+      - /chassis/buffercap/voltage
+      - /wheel_leg/left_hip_joint/angle
+      - /wheel_leg/left_hip_joint/velocity
+      - /wheel_leg/left_hip_joint/torque
+      - /wheel_leg/left_hip_joint/control_torque
+      - /wheel_leg/left_hip_joint/status
+      - /wheel_leg/left_hip_joint/feedback_steady_ns
+      - /wheel_leg/sweep/left_hip_joint/selected
+      - /wheel_leg/sweep/left_hip_joint/target_angle
+      - /wheel_leg/sweep/left_hip_joint/excitation
+      - /wheel_leg/sweep/left_hip_joint/requested_torque
+      - /wheel_leg/sweep/left_hip_joint/limited
+      - /wheel_leg/sweep/left_hip_joint/torque_slew_limited
+      - /wheel_leg/left_knee_joint/angle
+      - /wheel_leg/left_knee_joint/velocity
+      - /wheel_leg/left_knee_joint/torque
+      - /wheel_leg/left_knee_joint/control_torque
+      - /wheel_leg/left_knee_joint/status
+      - /wheel_leg/left_knee_joint/feedback_steady_ns
+      - /wheel_leg/sweep/left_knee_joint/selected
+      - /wheel_leg/sweep/left_knee_joint/target_angle
+      - /wheel_leg/sweep/left_knee_joint/excitation
+      - /wheel_leg/sweep/left_knee_joint/requested_torque
+      - /wheel_leg/sweep/left_knee_joint/limited
+      - /wheel_leg/sweep/left_knee_joint/torque_slew_limited
+      - /wheel_leg/right_hip_joint/angle
+      - /wheel_leg/right_hip_joint/velocity
+      - /wheel_leg/right_hip_joint/torque
+      - /wheel_leg/right_hip_joint/control_torque
+      - /wheel_leg/right_hip_joint/status
+      - /wheel_leg/right_hip_joint/feedback_steady_ns
+      - /wheel_leg/sweep/right_hip_joint/selected
+      - /wheel_leg/sweep/right_hip_joint/target_angle
+      - /wheel_leg/sweep/right_hip_joint/excitation
+      - /wheel_leg/sweep/right_hip_joint/requested_torque
+      - /wheel_leg/sweep/right_hip_joint/limited
+      - /wheel_leg/sweep/right_hip_joint/torque_slew_limited
+      - /wheel_leg/right_knee_joint/angle
+      - /wheel_leg/right_knee_joint/velocity
+      - /wheel_leg/right_knee_joint/torque
+      - /wheel_leg/right_knee_joint/control_torque
+      - /wheel_leg/right_knee_joint/status
+      - /wheel_leg/right_knee_joint/feedback_steady_ns
+      - /wheel_leg/sweep/right_knee_joint/selected
+      - /wheel_leg/sweep/right_knee_joint/target_angle
+      - /wheel_leg/sweep/right_knee_joint/excitation
+      - /wheel_leg/sweep/right_knee_joint/requested_torque
+      - /wheel_leg/sweep/right_knee_joint/limited
+      - /wheel_leg/sweep/right_knee_joint/torque_slew_limited

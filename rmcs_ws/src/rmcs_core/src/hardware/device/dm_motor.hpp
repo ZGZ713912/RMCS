@@ -79,20 +79,29 @@ public:
         arming_deadline_.reset();
     }
 
-    bool store_status(std::span<const std::byte> can_data) {
+    void store_status(std::span<const std::byte> can_data, std::uint64_t received_ns) {
         if (can_data.size() != 8
             || (std::to_integer<uint8_t>(can_data[0]) & 0x0F) != (send_id_ & 0x0F)) [[unlikely]]
-            return false;
+            return;
+
+        // The board callback is the single writer. An odd sequence marks an incomplete frame.
+        const auto sequence = received_sequence_.load(std::memory_order_relaxed);
+        received_sequence_.store(sequence + 1, std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_release);
         can_data_.store(CanPacket8{can_data}, std::memory_order_relaxed);
-        received_sequence_.fetch_add(1, std::memory_order_release);
-        return true;
+        received_ns_.store(received_ns, std::memory_order_relaxed);
+        received_sequence_.store(sequence + 2, std::memory_order_release);
     }
 
     void update_status() {
         const auto sequence = received_sequence_.load(std::memory_order_acquire);
-        if (sequence == status_sequence_)
+        if (sequence == status_sequence_ || (sequence & 1) != 0)
             return;
         auto packet = can_data_.load(std::memory_order_relaxed);
+        const auto received_ns = received_ns_.load(std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (received_sequence_.load(std::memory_order_relaxed) != sequence)
+            return;
         const auto bytes = packet.as_bytes();
         const auto id_state = std::to_integer<uint8_t>(bytes[0]);
         if ((id_state & 0x0F) != (send_id_ & 0x0F))
@@ -122,6 +131,7 @@ public:
         *velocity_output_ = reverse_factor_ * uint_to_float(velocity, velocity_max_, 12);
         *torque_output_ = reverse_factor_ * uint_to_float(torque, torque_max_, 12);
         status_sequence_ = sequence;
+        feedback_steady_ns_ = received_ns;
     }
 
     uint32_t send_id() const { return send_id_; }
@@ -130,9 +140,15 @@ public:
     double angle() const { return *angle_output_; }
     double velocity() const { return *velocity_output_; }
     double torque() const { return *torque_output_; }
+    std::uint64_t feedback_steady_ns() const { return feedback_steady_ns_; }
     double control_torque() const {
         return control_torque_.ready() ? *control_torque_
                                        : std::numeric_limits<double>::quiet_NaN();
+    }
+
+    bool can_skip_disabled_poll() const {
+        // An outstanding arming request can still enable the drive before its next feedback.
+        return state_ == State::kDisabled && !arming_deadline_ && !std::isfinite(control_torque());
     }
 
     // A new enabled feedback frame must acknowledge arming before torque is transmitted.
@@ -222,8 +238,9 @@ private:
     rmcs_executor::Component::InputInterface<double> control_torque_;
 
     std::atomic<CanPacket8> can_data_{CanPacket8{0}};
-    std::atomic<std::uint64_t> received_sequence_{0};
+    std::atomic<std::uint64_t> received_sequence_{0}, received_ns_{0};
     std::uint64_t status_sequence_ = 0, arming_sequence_ = 0;
+    std::uint64_t feedback_steady_ns_ = 0;
     std::chrono::milliseconds arming_timeout_{100};
     std::optional<Clock::time_point> arming_deadline_;
     uint32_t send_id_ = 1, master_id_ = 1;

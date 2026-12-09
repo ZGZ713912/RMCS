@@ -8,13 +8,13 @@
 #include <functional>
 #include <memory>
 #include <numbers>
+#include <optional>
 #include <print>
 #include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -55,7 +55,8 @@ public:
     WheelLeg()
         : Node(
               get_component_name(),
-              rclcpp::NodeOptions{}.automatically_declare_parameters_from_overrides(true)) {
+              rclcpp::NodeOptions{}.automatically_declare_parameters_from_overrides(true))
+        , gimbal_drive_enabled_(get_parameter_or("gimbal_drive_enabled", true)) {
         register_output("/tf", tf_);
         command_component_->register_input("/remote/switch/left", gimbal_switch_left_);
         command_component_->register_input("/remote/switch/right", gimbal_switch_right_);
@@ -178,6 +179,8 @@ private:
                     std::uint64_t{0});
             wheel_leg.register_output(
                 "/wheel_leg/imu/last_steady_ns", imu_feedback_ns_, std::uint64_t{0});
+            wheel_leg.register_output(
+                "/wheel_leg/imu/attitude_steady_ns", attitude_ns_, std::uint64_t{0});
             wheel_leg.register_output("/wheel_leg/control_ready", control_ready_, false);
             wheel_leg.register_output("/wheel_leg/control_ready_blockers", ready_blockers_, 0);
             wheel_leg.register_output("/referee/serial", referee_serial_);
@@ -232,10 +235,18 @@ private:
             dr16_.set_timeout_enabled(true);
             dr16_.update_status();
 
-            for (std::size_t i = 0; i < motor_feedback_ns_.size(); ++i)
-                *motor_feedback_ns_[i] = motor_received_ns_[i].load(std::memory_order_relaxed);
+            *motor_feedback_ns_[0] = chassis_left_hip_motor_.feedback_steady_ns();
+            *motor_feedback_ns_[1] = chassis_left_knee_motor_.feedback_steady_ns();
+            *motor_feedback_ns_[2] = chassis_right_hip_motor_.feedback_steady_ns();
+            *motor_feedback_ns_[3] = chassis_right_knee_motor_.feedback_steady_ns();
+            for (std::size_t i = 0; i < wheel_received_ns_.size(); ++i)
+                *motor_feedback_ns_[4 + i] = wheel_received_ns_[i].load(std::memory_order_relaxed);
             *imu_feedback_ns_ = imu_received_ns_.load(std::memory_order_relaxed);
             if (const auto snapshot = bmi088_.snapshot()) {
+                if (!attitude_timestamp_ || snapshot->timestamp > *attitude_timestamp_) {
+                    attitude_timestamp_ = snapshot->timestamp;
+                    *attitude_ns_ = steady_ns();
+                }
                 *imu_quaternion_ = snapshot->orientation;
                 *imu_angular_velocity_ = snapshot->gyro_body;
             }
@@ -268,22 +279,18 @@ private:
                          CanPacket8::PaddingQuarter{}, supercap_.generate_command()}
                          .as_bytes()});
 
-            builder.can_transmit(
-                Spec::kCans.kCan1,
-                {.can_id = chassis_left_hip_motor_.send_id(),
-                 .can_data = chassis_left_hip_motor_.generate_command().as_bytes()});
-            builder.can_transmit(
-                Spec::kCans.kCan1,
-                {.can_id = chassis_right_hip_motor_.send_id(),
-                 .can_data = chassis_right_hip_motor_.generate_command().as_bytes()});
-            builder.can_transmit(
-                Spec::kCans.kCan2,
-                {.can_id = chassis_left_knee_motor_.send_id(),
-                 .can_data = chassis_left_knee_motor_.generate_command().as_bytes()});
-            builder.can_transmit(
-                Spec::kCans.kCan2,
-                {.can_id = chassis_right_knee_motor_.send_id(),
-                 .can_data = chassis_right_knee_motor_.generate_command().as_bytes()});
+            const auto transmit_joint =
+                [&builder](const Spec::Can& can, DmMotor& motor, bool poll) {
+                    if (poll || !motor.can_skip_disabled_poll())
+                        builder.can_transmit(
+                            can, {.can_id = motor.send_id(),
+                                  .can_data = motor.generate_command().as_bytes()});
+                };
+            transmit_joint(Spec::kCans.kCan1, chassis_left_hip_motor_, poll_left_joints_);
+            transmit_joint(Spec::kCans.kCan1, chassis_right_hip_motor_, !poll_left_joints_);
+            transmit_joint(Spec::kCans.kCan2, chassis_left_knee_motor_, poll_left_joints_);
+            transmit_joint(Spec::kCans.kCan2, chassis_right_knee_motor_, !poll_left_joints_);
+            poll_left_joints_ = !poll_left_joints_;
             if (auto packet = gimbal_yaw_motor_.generate_drive_command(gimbal_requested))
                 builder.can_transmit(
                     Spec::kCans.kCan3, {.can_id = 0x141, .can_data = packet->as_bytes()});
@@ -318,9 +325,9 @@ private:
                 if (can_id >= 0x201 && can_id <= 0x203)
                     feedback_.tick(can_id - 0x201);
                 if (can_id == 0x201)
-                    store_motor_status(chassis_left_wheel_motor_, data.can_data, 4);
+                    store_wheel_status(chassis_left_wheel_motor_, data.can_data, 0);
                 else if (can_id == 0x202)
-                    store_motor_status(chassis_right_wheel_motor_, data.can_data, 5);
+                    store_wheel_status(chassis_right_wheel_motor_, data.can_data, 1);
                 else if (can_id == 0x203)
                     gimbal_bullet_feeder_.store_status(data.can_data);
                 else if (can_id == 0x300)
@@ -331,10 +338,10 @@ private:
             } else if (can == Spec::kCans.kCan1) {
                 if (can_id == chassis_left_hip_motor_.master_id()) {
                     feedback_.tick(3);
-                    store_motor_status(chassis_left_hip_motor_, data.can_data, 0);
+                    chassis_left_hip_motor_.store_status(data.can_data, steady_ns());
                 } else if (can_id == chassis_right_hip_motor_.master_id()) {
                     feedback_.tick(4);
-                    store_motor_status(chassis_right_hip_motor_, data.can_data, 2);
+                    chassis_right_hip_motor_.store_status(data.can_data, steady_ns());
                 } else if (can_id == left_tof_.recv_id()) {
                     left_tof_.store_status(data.can_data);
                 } else if (can_id == right_tof_.recv_id()) {
@@ -344,10 +351,10 @@ private:
             } else if (can == Spec::kCans.kCan2) {
                 if (can_id == chassis_left_knee_motor_.master_id()) {
                     feedback_.tick(5);
-                    store_motor_status(chassis_left_knee_motor_, data.can_data, 1);
+                    chassis_left_knee_motor_.store_status(data.can_data, steady_ns());
                 } else if (can_id == chassis_right_knee_motor_.master_id()) {
                     feedback_.tick(6);
-                    store_motor_status(chassis_right_knee_motor_, data.can_data, 3);
+                    chassis_right_knee_motor_.store_status(data.can_data, steady_ns());
                 }
                 monitor_.tick("Chassis::Can2", can_id);
             } else if (can == Spec::kCans.kCan3) {
@@ -359,14 +366,10 @@ private:
             }
         }
 
-        void store_motor_status(auto& motor, std::span<const std::byte> data, std::size_t index) {
-            if constexpr (std::is_same_v<decltype(motor.store_status(data)), bool>) {
-                if (!motor.store_status(data))
-                    return;
-            } else {
-                motor.store_status(data);
-            }
-            motor_received_ns_[index].store(steady_ns(), std::memory_order_relaxed);
+        void store_wheel_status(
+            device::DjiMotor& motor, std::span<const std::byte> data, std::size_t index) {
+            motor.store_status(data);
+            wheel_received_ns_[index].store(steady_ns(), std::memory_order_relaxed);
         }
 
         static std::uint64_t steady_ns() {
@@ -419,12 +422,14 @@ private:
         device::DjiMotor chassis_left_wheel_motor_, chassis_right_wheel_motor_;
         device::DmMotor chassis_left_hip_motor_, chassis_right_hip_motor_;
         device::DmMotor chassis_left_knee_motor_, chassis_right_knee_motor_;
+        bool poll_left_joints_ = true;
         OutputInterface<bool> control_ready_;
         OutputInterface<int> ready_blockers_;
         std::uint64_t motor_feedback_timeout_ns_ = 20'000'000;
         std::array<OutputInterface<std::uint64_t>, 6> motor_feedback_ns_;
-        std::array<std::atomic<std::uint64_t>, 6> motor_received_ns_{};
-        OutputInterface<std::uint64_t> imu_feedback_ns_;
+        std::array<std::atomic<std::uint64_t>, 2> wheel_received_ns_{};
+        OutputInterface<std::uint64_t> imu_feedback_ns_, attitude_ns_;
+        std::optional<rmcs_msgs::BoardClock::time_point> attitude_timestamp_;
         std::atomic<std::uint64_t> imu_received_ns_{0};
 
         device::LkMotor gimbal_yaw_motor_;
@@ -672,9 +677,10 @@ private:
         const auto right = *gimbal_switch_right_;
         // Gimbal-only configurations have no chassis enable source. Neither axis waits for
         // leg feedback or a finite torque command before sending its clear/run sequence.
-        const bool gimbal_requested = left != Switch::UNKNOWN && right != Switch::UNKNOWN
-                                   && !(left == Switch::DOWN && right == Switch::DOWN)
-                                   && (!gimbal_control_enable_.ready() || *gimbal_control_enable_);
+        const bool gimbal_requested =
+            gimbal_drive_enabled_ && left != Switch::UNKNOWN && right != Switch::UNKNOWN
+            && !(left == Switch::DOWN && right == Switch::DOWN)
+            && (!gimbal_control_enable_.ready() || *gimbal_control_enable_);
         chassis_board_->command_update(gimbal_requested);
         gimbal_board_->command_update(gimbal_requested);
     }
@@ -686,6 +692,7 @@ private:
     OutputInterface<rmcs_description::Tf> tf_;
     InputInterface<rmcs_msgs::Switch> gimbal_switch_left_, gimbal_switch_right_;
     InputInterface<bool> gimbal_control_enable_;
+    const bool gimbal_drive_enabled_;
 
     std::unique_ptr<ChassisBoard> chassis_board_;
     std::unique_ptr<GimbalBoard> gimbal_board_;

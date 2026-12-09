@@ -47,13 +47,16 @@ public:
         uart_data += 4;
         data_part3_.store(part3, std::memory_order::relaxed);
 
-        last_remote_control_received_at_ = Clock::now();
-        valid_ = true;
+        received_at_.store(Clock::now(), std::memory_order_release);
     }
 
     void update_status() {
-        const auto now = Clock::now();
-        refresh_validity(now);
+        const auto received_at = received_at_.load(std::memory_order_acquire);
+        if (received_at != last_remote_control_received_at_) {
+            last_remote_control_received_at_ = received_at;
+            valid_ = true;
+        }
+        refresh_validity(Clock::now());
         if (!valid_)
             return;
 
@@ -278,6 +281,7 @@ private:
 
     double rotary_knob_ = 0.0;
     rmcs_msgs::Switch rotary_knob_switch_ = rmcs_msgs::Switch::UNKNOWN;
+    std::atomic<TimePoint> received_at_{TimePoint::min()};
     TimePoint last_remote_control_received_at_ = TimePoint::min();
     bool valid_ = false;
     bool timeout_enabled_ = true;

@@ -6,8 +6,8 @@
 #include <span>
 #include <stdexcept>
 
-#include "joint_coordinates.hpp"
 #include "control_data/jump_policy.hpp"
+#include "joint_coordinates.hpp"
 
 namespace rmcs_core::controller::chassis::wheel_leg {
 
@@ -15,14 +15,20 @@ class JumpCommand {
 public:
     enum class Phase { kIdle, kCrouch, kPush, kFlight, kRecover };
 
-    explicit JumpCommand(double apex, double request_duration = jump_policy::kRequestDuration)
+    explicit JumpCommand(
+        double apex, double request_duration = jump_policy::kRequestDuration,
+        double release_height = jump_policy::kReleaseHeight)
         : apex_(apex)
-        , request_duration_(request_duration) {
+        , request_duration_(request_duration)
+        , release_height_(release_height) {
         if (!std::isfinite(apex_) || apex_ < jump_policy::kMinimumApex
             || apex_ > jump_policy::kMaximumApex)
             throw std::invalid_argument("Jump apex is outside the policy contract");
         if (!std::isfinite(request_duration_) || request_duration_ <= 0.)
             throw std::invalid_argument("Jump request duration must be finite and positive");
+        if (!std::isfinite(release_height_) || release_height_ <= jump_policy::kCrouchHeight
+            || release_height_ >= apex_)
+            throw std::invalid_argument("Jump release height must be between crouch and apex");
     }
 
     void reset() {
@@ -75,20 +81,18 @@ public:
             const double p = t - jump_policy::kCrouchSeconds;
             return jump_policy::kCrouchHeight + .5 * release_velocity() / push_duration() * p * p;
         }
-        case Phase::kFlight: return jump_policy::kReleaseHeight;
+        case Phase::kFlight: return release_height_;
         default: return jump_policy::kStandingHeight;
         }
     }
 
 private:
-    double release_velocity() const {
-        return std::sqrt(2. * 9.81 * (apex_ - jump_policy::kReleaseHeight));
-    }
+    double release_velocity() const { return std::sqrt(2. * 9.81 * (apex_ - release_height_)); }
     double push_duration() const {
-        return 2. * (jump_policy::kReleaseHeight - jump_policy::kCrouchHeight) / release_velocity();
+        return 2. * (release_height_ - jump_policy::kCrouchHeight) / release_velocity();
     }
 
-    double apex_, request_duration_, started_ = 0.;
+    double apex_, request_duration_, release_height_, started_ = 0.;
     bool active_ = false;
 };
 

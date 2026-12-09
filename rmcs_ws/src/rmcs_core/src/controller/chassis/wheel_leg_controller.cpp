@@ -33,11 +33,21 @@ public:
         : Node{get_component_name(), node::options()}
         , jump_(
               get_parameter("jump_apex").as_double(),
-              node::param_or("jump_request_duration", wheel_leg::jump_policy::kRequestDuration)) {
+              node::param_or("jump_request_duration", wheel_leg::jump_policy::kRequestDuration),
+              node::param_or("jump_release_height", wheel_leg::jump_policy::kReleaseHeight)) {
         moving_jump_vx_max_ =
             node::param_or("moving_jump_vx_max", wheel_leg::jump_policy::kMovingVxMax);
         jump_vx_rate_ = node::param_or("jump_vx_rate", 2.);
         jump_requests_enabled_ = node::param_or("jump_requests_enabled", true);
+        const double hip_kp = node::param_or("hip_kp", wheel_leg::jump_policy::kLegKp);
+        const double hip_kd = node::param_or("hip_kd", wheel_leg::jump_policy::kLegKd);
+        const double knee_kp = node::param_or("knee_kp", wheel_leg::jump_policy::kLegKp);
+        const double knee_kd = node::param_or("knee_kd", wheel_leg::jump_policy::kLegKd);
+        if (!std::isfinite(hip_kp) || hip_kp <= 0. || !std::isfinite(knee_kp) || knee_kp <= 0.
+            || !std::isfinite(hip_kd) || hip_kd < 0. || !std::isfinite(knee_kd) || knee_kd < 0.)
+            throw std::invalid_argument("Leg PD requires finite Kp > 0 and Kd >= 0");
+        leg_kp_ = {hip_kp, knee_kp, hip_kp, knee_kp};
+        leg_kd_ = {hip_kd, knee_kd, hip_kd, knee_kd};
         if (!std::isfinite(jump_vx_rate_) || jump_vx_rate_ <= 0.)
             throw std::invalid_argument("Jump velocity rate must be finite and positive");
         if (!std::isfinite(moving_jump_vx_max_) || moving_jump_vx_max_ < 0.
@@ -54,6 +64,7 @@ public:
         register_input("/chassis/control_velocity", control_velocity_);
         register_input("/chassis/control_height", control_height_);
         register_input("/chassis/control_mode", control_mode_);
+
         register_input("/chassis/reset_count", reset_count_);
         register_input("/chassis/jump/request_count", jump_request_count_);
         register_input("/predefined/update_count", update_count_);
@@ -403,8 +414,7 @@ private:
             {target[0], target[1], target[2], target[3]}, {q[0], q[1], q[2], q[3]},
             wheel_leg::jump_target_bounds(jump_.active()));
         std::copy(legs.begin(), legs.end(), target.begin());
-        auto torque = wheel_leg::pd_torque(
-            target, q, *velocity_, wheel_leg::jump_policy::kLegKp, wheel_leg::jump_policy::kLegKd);
+        auto torque = wheel_leg::pd_torque(target, q, *velocity_, leg_kp_, leg_kd_);
         const auto extra = wheel_leg::tuck_torque(
             {q[0], q[1], q[2], q[3]}, legs, {torque[0], torque[1], torque[2], torque[3]},
             jump_.phase(now()) == wheel_leg::JumpCommand::Phase::kFlight);
@@ -452,6 +462,7 @@ private:
 
     bool fault_ = false, have_target_ = false, jump_requests_enabled_ = true;
     wheel_leg::JointVector accepted_target_{}, pending_history_{};
+    wheel_leg::LegVector leg_kp_{}, leg_kd_{};
     std::size_t last_reset_count_ = 0, last_jump_request_count_ = 0, accepted_sequence_ = 0;
     std::size_t ticks_since_action_ = 0, drive_loss_ticks_ = 0;
     std::optional<std::size_t> last_pd_tick_, last_command_tick_;

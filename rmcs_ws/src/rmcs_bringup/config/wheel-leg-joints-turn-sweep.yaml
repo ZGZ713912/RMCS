@@ -1,0 +1,123 @@
+# Upright fixed-chassis bench with clearance for two full turns of the selected leg.
+rmcs_executor:
+  ros__parameters:
+    update_rate: 1000.0
+    components:
+      - rmcs_core::hardware::WheelLeg -> wheel_leg
+      - rmcs_core::controller::chassis::WheelLegStateEstimator -> wheel_leg_state_estimator
+      - rmcs_core::controller::identification::WheelLegJointSweepController -> wheel_leg_joint_sweep
+      - rmcs_core::debug::ValueCollector -> value_collector
+
+wheel_leg:
+  ros__parameters:
+    board_serial_bottom_board: AF-CBB3-7053-32C5-F3B5-B460-A786-DA9A-1FF1
+    board_serial_gimbal_board: AF-46C7-7B12-9364-64F6-D95A-E4F4-9299-1B75
+    yaw_motor_zero_point: 58379
+    pitch_motor_zero_point: 12637
+    dm_arming_timeout_ms: 100.0
+    motor_feedback_timeout_ms: 20.0
+    gimbal_drive_enabled: false
+
+wheel_leg_joint_sweep:
+  ros__parameters:
+    side: right # left or right
+    joints: [hip, knee]
+    mode: common_turn
+    hip_kp: 135.0
+    hip_kd: 4.8
+    knee_kp: 125.0
+    knee_kd: 4.0
+    relative_delta_bounds_rad: [-0.140893, 1.428276, -0.140847, 1.428310]
+    max_torque_nm: 28.0
+    torque_slew_rate_nm_s: 180.0
+    alignment_torque_slew_rate_nm_s: 1500.0
+    max_travel_rad: 13.126370614359173 # Two turns plus 0.56 rad
+    max_speed_rad_s: 5.0
+    settle_position_rad: 0.5235987755982988 # 30 degrees per joint for alignment and return.
+    settle_speed_rad_s: 0.15
+    settle_duration_s: 0.30
+    settle_timeout_s: 5.0
+    arming_timeout_s: 0.15
+    feedback_timeout_ms: 20.0
+
+value_collector:
+  ros__parameters:
+    csv_path: /tmp/wheel_leg_joints_turn_<timestamp>.csv
+    write_interval: 1
+    flush_interval: 200
+    signals:
+      - /predefined/timestamp
+      - /predefined/update_count
+      - /wheel_leg/sweep/run_id
+      - /wheel_leg/sweep/side
+      - /wheel_leg/sweep/state
+      - /wheel_leg/sweep/fault
+      - /wheel_leg/sweep/remote_left
+      - /wheel_leg/sweep/remote_right
+      - /wheel_leg/sweep/elapsed_s
+      - /wheel_leg/sweep/turn_stage
+      - /wheel_leg/sweep/turn_stage_elapsed_s
+      - /wheel_leg/sweep/turn_speed_rad_s
+      - /wheel_leg/sweep/turn_direction
+      - /wheel_leg/sweep/frequency_hz
+      - /wheel_leg/sweep/envelope
+      - /wheel_leg/sweep/torque_open_loop
+      - /wheel_leg/state/position
+      - /wheel_leg/state/velocity
+      - /wheel_leg/state/gravity
+      - /wheel_leg/imu/attitude_steady_ns
+      - /chassis/voltage
+      - /chassis/supercap/voltage
+      - /chassis/buffercap/voltage
+      - /wheel_leg/left_hip_joint/torque
+      - /wheel_leg/left_hip_joint/status
+      - /wheel_leg/left_hip_joint/feedback_steady_ns
+      - /wheel_leg/left_hip_joint/control_torque
+      - /wheel_leg/sweep/left_hip_joint/selected
+      - /wheel_leg/sweep/left_hip_joint/target_angle
+      - /wheel_leg/sweep/left_hip_joint/target_velocity
+      - /wheel_leg/sweep/left_hip_joint/pd_torque_model
+      - /wheel_leg/sweep/left_hip_joint/spring_torque_model
+      - /wheel_leg/sweep/left_hip_joint/gravity_torque_model
+      - /wheel_leg/sweep/left_hip_joint/requested_torque
+      - /wheel_leg/sweep/left_hip_joint/limited
+      - /wheel_leg/sweep/left_hip_joint/torque_slew_limited
+      - /wheel_leg/left_knee_joint/torque
+      - /wheel_leg/left_knee_joint/status
+      - /wheel_leg/left_knee_joint/feedback_steady_ns
+      - /wheel_leg/left_knee_joint/control_torque
+      - /wheel_leg/sweep/left_knee_joint/selected
+      - /wheel_leg/sweep/left_knee_joint/target_angle
+      - /wheel_leg/sweep/left_knee_joint/target_velocity
+      - /wheel_leg/sweep/left_knee_joint/pd_torque_model
+      - /wheel_leg/sweep/left_knee_joint/spring_torque_model
+      - /wheel_leg/sweep/left_knee_joint/gravity_torque_model
+      - /wheel_leg/sweep/left_knee_joint/requested_torque
+      - /wheel_leg/sweep/left_knee_joint/limited
+      - /wheel_leg/sweep/left_knee_joint/torque_slew_limited
+      - /wheel_leg/right_hip_joint/torque
+      - /wheel_leg/right_hip_joint/status
+      - /wheel_leg/right_hip_joint/feedback_steady_ns
+      - /wheel_leg/right_hip_joint/control_torque
+      - /wheel_leg/sweep/right_hip_joint/selected
+      - /wheel_leg/sweep/right_hip_joint/target_angle
+      - /wheel_leg/sweep/right_hip_joint/target_velocity
+      - /wheel_leg/sweep/right_hip_joint/pd_torque_model
+      - /wheel_leg/sweep/right_hip_joint/spring_torque_model
+      - /wheel_leg/sweep/right_hip_joint/gravity_torque_model
+      - /wheel_leg/sweep/right_hip_joint/requested_torque
+      - /wheel_leg/sweep/right_hip_joint/limited
+      - /wheel_leg/sweep/right_hip_joint/torque_slew_limited
+      - /wheel_leg/right_knee_joint/torque
+      - /wheel_leg/right_knee_joint/status
+      - /wheel_leg/right_knee_joint/feedback_steady_ns
+      - /wheel_leg/right_knee_joint/control_torque
+      - /wheel_leg/sweep/right_knee_joint/selected
+      - /wheel_leg/sweep/right_knee_joint/target_angle
+      - /wheel_leg/sweep/right_knee_joint/target_velocity
+      - /wheel_leg/sweep/right_knee_joint/pd_torque_model
+      - /wheel_leg/sweep/right_knee_joint/spring_torque_model
+      - /wheel_leg/sweep/right_knee_joint/gravity_torque_model
+      - /wheel_leg/sweep/right_knee_joint/requested_torque
+      - /wheel_leg/sweep/right_knee_joint/limited
+      - /wheel_leg/sweep/right_knee_joint/torque_slew_limited

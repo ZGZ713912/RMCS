@@ -59,4 +59,15 @@ target_link_libraries(${PROJECT_NAME} librmcs-sdk)
 
 pluginlib_export_plugin_description_file(rmcs_executor plugins.xml)
 
+if(BUILD_TESTING)
+    find_package(ament_cmake_gtest REQUIRED)
+    ament_add_gtest(wheel_leg_common_turn test/wheel_leg_common_turn.cpp TIMEOUT 60)
+    if(TARGET wheel_leg_common_turn)
+        target_include_directories(wheel_leg_common_turn PRIVATE ${PROJECT_SOURCE_DIR}/../rmcs_executor/src)
+        target_compile_definitions(wheel_leg_common_turn PRIVATE
+            RMCS_SWEEP_CONFIG_DIR="${PROJECT_SOURCE_DIR}/../rmcs_bringup/config")
+        target_link_libraries(wheel_leg_common_turn ${PROJECT_NAME})
+    endif()
+endif()
+
 ament_auto_package()
