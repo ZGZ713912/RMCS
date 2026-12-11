@@ -1,0 +1,14 @@
+rmcs_executor:
+  ros__parameters:
+    update_rate: 100.0
+    components:
+      - rmcs_core::hardware::UltraEcatTest -> ultra_ecat_test
+
+ultra_ecat_test:
+  ros__parameters:
+    # Dedicated host NIC connected directly to the Ultra EtherCAT port.
+    ethercat_interface: "enp0s20f0u9u2"
+    # Connect CAN_H to CAN_H, CAN_L to CAN_L, and GND to GND on these ports.
+    can_tx_port: 0
+    can_rx_port: 1
+    can_id: 801 # 0x321
