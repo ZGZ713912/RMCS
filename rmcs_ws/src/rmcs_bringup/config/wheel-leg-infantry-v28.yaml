@@ -9,6 +9,7 @@ rmcs_executor:
       - rmcs_core::debug::ValueCollector -> value_collector
       - rmcs_core::controller::chassis::WheelLegChassisController -> wheel_leg_chassis_controller
       - rmcs_core::controller::chassis::WheelLegStateEstimator -> wheel_leg_state_estimator
+      - rmcs_core::controller::chassis::WheelLegStepDetector -> wheel_leg_step_detector
       - rmcs_core::controller::chassis::WheelLegObservation -> wheel_leg_observation
       - rmcs_rl::RlBridge -> rl_bridge
       - rmcs_core::controller::chassis::WheelLegController -> wheel_leg_controller
@@ -42,9 +43,14 @@ wheel_leg:
     chassis_imu_gyro_filter_tau_s: 0.005
     chassis_imu_gyro_filter_stages: 1
 
+wheel_leg_step_detector:
+  ros__parameters:
+    depth_topic: /camera/depth/image_raw
+
 wheel_leg_chassis_controller:
   ros__parameters:
-    vx_max: 2.5 # Verified stable up to 2.7 m/s in MuJoCo +5 ms (max_tilt=6.5 deg at 2.5 m/s)
+    vx_normal: 1.5
+    vx_max: 2.0 # Shift
     spin_yaw_rate_rpm: 120.0 # [rpm] (V28_24999 MuJoCo +5 ms: +111.7/-109.6 rpm actual, max_tilt=2.65/3.10 deg; OOD above 105 rpm training cap)
     yaw_stick_rate: 3.141592653589793
     yaw_rate_max: 5.0
@@ -365,6 +371,9 @@ wheel_leg_mirror:
 value_broadcaster:
   ros__parameters:
     forward_list:
+      - /chassis/step_jump/time_to_latest
+      - /chassis/step_jump/authorized
+      - /chassis/step_jump/distance
       - /gimbal/yaw/angle
       - /gimbal/yaw/velocity
       - /gimbal/yaw/control_angle_error

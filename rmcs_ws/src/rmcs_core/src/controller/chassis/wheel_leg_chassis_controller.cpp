@@ -3,6 +3,7 @@
 #include <cmath>
 #include <numbers>
 #include <optional>
+#include <stdexcept>
 
 #include <eigen3/Eigen/Geometry>
 #include <rclcpp/node.hpp>
@@ -25,6 +26,9 @@ public:
     WheelLegChassisController()
         : Node{get_component_name(), node::options()} {
         node::param("vx_max", vx_max_);
+        node::param_or("vx_normal", vx_normal_, vx_max_);
+        if (!(vx_normal_ > 0. && vx_normal_ <= vx_max_))
+            throw std::invalid_argument("Invalid normal chassis speed");
         double spin_yaw_rate_rpm = -1.0;
         node::param_or("spin_yaw_rate_rpm", spin_yaw_rate_rpm, -1.0);
         if (spin_yaw_rate_rpm >= 0.0) {
@@ -168,8 +172,9 @@ private:
         else if (*control_mode_ == rmcs_msgs::ChassisMode::AUTO)
             yaw = std::clamp(channel(right_->y()) + keyboard_->a - keyboard_->d, -1., 1.)
                 * yaw_stick_rate_;
+        const double limit = keyboard_->shift ? vx_max_ : vx_normal_;
         control_velocity_->vector =
-            Eigen::Vector3d{std::clamp(rotated.x() * vx_max_, -vx_max_, vx_max_), 0., yaw};
+            Eigen::Vector3d{std::clamp(rotated.x() * limit, -limit, limit), 0., yaw};
     }
 
     void update_height_command() {
@@ -214,7 +219,7 @@ private:
     OutputInterface<rmcs_msgs::ChassisMode> control_mode_;
     OutputInterface<std::size_t> jump_request_count_, reset_count_;
 
-    double vx_max_, spin_yaw_rate_, yaw_stick_rate_, yaw_rate_max_, deadzone_;
+    double vx_normal_, vx_max_, spin_yaw_rate_, yaw_stick_rate_, yaw_rate_max_, deadzone_;
     double height_min_, height_max_, nominal_height_, height_rate_;
 
     bool armed_ = false, was_armed_ = false, disarm_pending_ = false, resetting_ = false;

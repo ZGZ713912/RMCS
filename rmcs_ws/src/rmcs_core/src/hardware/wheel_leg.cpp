@@ -702,6 +702,8 @@ private:
             wheel_leg.register_output("/gimbal/yaw/velocity_imu", gimbal_yaw_velocity_imu_, 0.);
             wheel_leg.register_output("/gimbal/pitch/velocity_imu", gimbal_pitch_velocity_imu_, 0.);
             wheel_leg.register_output("/gimbal/auto_aim/imu_snapshot", imu_snapshot_output_);
+            wheel_leg.register_output("/gimbal/imu/state", gimbal_imu_, rmcs_msgs::ImuSnapshot{
+                Eigen::Quaterniond::Identity(), Eigen::Vector3d::Zero(), {}});
             wheel_leg.register_output("/gimbal/auto_aim/exposure_signal", camera_signal_output_);
             const auto diagnostics_path =
                 wheel_leg.get_parameter_or<std::string>("imu_diagnostics_csv_path", "");
@@ -743,6 +745,7 @@ private:
             tf_->set_state<rmcs_description::YawLink, rmcs_description::PitchLink>(
                 gimbal_pitch_motor_.angle());
             if (const auto snapshot = bmi088_.snapshot()) {
+                *gimbal_imu_ = *snapshot;
                 *gimbal_yaw_velocity_imu_ = snapshot->gyro_body.z();
                 *gimbal_pitch_velocity_imu_ = snapshot->gyro_body.y();
                 tf_->set_transform<rmcs_description::PitchLink, rmcs_description::OdomImu>(
@@ -847,6 +850,7 @@ private:
         device::Bmi088Ekf bmi088_;
         device::BoardClockLifter board_clock_lifter_;
         OutputInterface<double> gimbal_yaw_velocity_imu_, gimbal_pitch_velocity_imu_;
+        OutputInterface<rmcs_msgs::ImuSnapshot> gimbal_imu_;
         EventOutputInterface<rmcs_msgs::ImuSnapshot> imu_snapshot_output_;
         EventOutputInterface<rmcs_msgs::BoardClock::time_point> camera_signal_output_;
 

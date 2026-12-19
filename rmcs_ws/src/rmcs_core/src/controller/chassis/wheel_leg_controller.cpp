@@ -13,6 +13,7 @@
 #include <rmcs_description/tf_description.hpp>
 #include <rmcs_executor/component.hpp>
 #include <rmcs_msgs/chassis_mode.hpp>
+#include <rmcs_msgs/keyboard.hpp>
 #include <rmcs_msgs/wheel_leg_rl_state.hpp>
 #include <rmcs_utility/rclcpp/node_mixin.hpp>
 
@@ -22,6 +23,7 @@
 #include "wheel_leg/recovery.hpp"
 #include "wheel_leg/recovery_yaw.hpp"
 #include "wheel_leg/step_up.hpp"
+#include "wheel_leg/step_jump.hpp"
 #include "wheel_leg/support_observer.hpp"
 
 namespace rmcs_core::controller::chassis {
@@ -104,6 +106,10 @@ public:
         register_input("/chassis/control_mode", control_mode_);
         register_input("/chassis/reset_count", reset_count_);
         register_input("/chassis/jump/request_count", jump_request_count_);
+        register_input("/remote/keyboard", keyboard_, false);
+        register_input("/chassis/step_jump/track", step_track_, false);
+        register_output("/chassis/step_jump/time_to_latest", time_to_latest_, -1.);
+        register_output("/chassis/step_jump/authorized", authorized_, 0.);
         register_input("/predefined/update_count", update_count_);
         register_input("/predefined/update_rate", update_rate_);
         register_input("/predefined/timestamp", timestamp_);
@@ -301,6 +307,9 @@ private:
     }
 
     void reset_jump() {
+        step_jump_.reset();
+        *time_to_latest_ = -1.;
+        *authorized_ = 0.;
         jump_.reset();
         air_tuck_.reset();
         publish_tuck({});
@@ -422,12 +431,21 @@ private:
                 jump_landing_settle_acc_s_ = 0.;
             }
         }
-        if (requested && have_target_ && *policy_valid_ && *healthy_
+        const bool ready = have_target_ && *policy_valid_ && *healthy_
             && std::abs(control_velocity_->vector.x()) <= moving_jump_vx_max_
             && std::abs(control_velocity_->vector.y()) < 1e-6
             && !rmcs_msgs::is_spining(*control_mode_)
             && gravity_->z() < -std::cos(std::numbers::pi / 15.) && gyro_->norm() < .8
-            && jump_.request(time)) {
+            && !jump_.active();
+        const auto& command = control_velocity_->vector;
+        const bool eligible = ready && jump_requests_enabled_ && !requested && !step_up_.active()
+                           && *state_ == static_cast<int>(State::kRunning)
+                           && std::abs(command.z()) < .25 && std::abs(gyro_->z()) < .25;
+        const bool automatic = step_track_.ready() && keyboard_.ready()
+                            && step_jump_.update(time, eligible, keyboard_->b, command.x(), *step_track_);
+        *time_to_latest_ = step_jump_.remaining();
+        *authorized_ = step_jump_.authorized() ? 1. : 0.;
+        if ((requested || automatic) && ready && jump_.request(time)) {
             air_tuck_.reset();
             jump_velocity_ = control_velocity_->vector.x();
             jump_airborne_seen_ = false;
@@ -729,6 +747,10 @@ private:
     std::size_t last_reset_count_ = 0, last_jump_request_count_ = 0, accepted_sequence_ = 0;
     std::size_t ticks_since_action_ = 0, drive_loss_ticks_ = 0;
     std::optional<std::size_t> last_pd_tick_, last_command_tick_;
+    InputInterface<rmcs_msgs::Keyboard> keyboard_;
+    InputInterface<wheel_leg::StepTrack> step_track_;
+    OutputInterface<double> time_to_latest_, authorized_;
+    wheel_leg::StepJump step_jump_;
     wheel_leg::JumpCommand jump_;
     wheel_leg::AirTuck air_tuck_;
     wheel_leg::StepUpController step_up_;
