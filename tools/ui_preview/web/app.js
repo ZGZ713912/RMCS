@@ -75,6 +75,70 @@ function screenToRm(clientX, clientY) {
   };
 }
 
+const wheelScene = "wheel_leg_infantry.cpp";
+const hipDemo = document.getElementById("btn-hip-demo");
+
+function legRotationControl(side) {
+  const slider = document.getElementById(side + "-leg-angle");
+  const value = document.getElementById(side + "-leg-value");
+  const play = document.getElementById(side + "-leg-play");
+  let startAngle = 0;
+  let startTime = 0;
+
+  slider.addEventListener("input", () => {
+    play.checked = false;
+    updateLegControls();
+    value.textContent = slider.value + "°";
+  });
+  play.addEventListener("change", () => {
+    startAngle = Number(slider.value);
+    startTime = null;
+    updateLegControls();
+  });
+
+  return (nowMs) => {
+    if (play.checked) {
+      startTime ??= nowMs;
+      const elapsed = Math.max(0, nowMs - startTime);
+      slider.value = Math.round(startAngle + elapsed * 0.045) % 360;
+      value.textContent = slider.value + "°";
+    }
+    return Number(slider.value);
+  };
+}
+
+const leftLegAngle = legRotationControl("left");
+const rightLegAngle = legRotationControl("right");
+
+const hipPlayers = ["left", "right"].map(side => document.getElementById(side + "-leg-play"));
+
+function setHipPlayback(enabled) {
+  for (const play of hipPlayers) {
+    play.checked = enabled;
+    play.dispatchEvent(new Event("change"));
+  }
+}
+
+hipDemo.addEventListener("click", () => {
+  const pause = state.scene === wheelScene && hipPlayers.some(play => play.checked);
+  if (state.scene !== wheelScene) {
+    const select = document.getElementById("scene-select");
+    select.value = wheelScene;
+    select.dispatchEvent(new Event("change"));
+  }
+  setHipPlayback(!pause);
+});
+
+function updateLegControls() {
+  const active = state.scene === wheelScene;
+  document.getElementById("wheel-leg-rotation").hidden = !active;
+  const battery = document.getElementById("in-bat-v");
+  battery.max = active ? "30" : "25.7";
+  document.getElementById("val-bat-v").textContent = Number(battery.value).toFixed(1) + " V";
+  hipDemo.textContent = active && hipPlayers.some(play => play.checked)
+    ? "暂停转髋" : "360° 转髋预览";
+}
+
 function collectInputParams(nowMs) {
   const tMs = Math.round(nowMs - state.startMs);
   if (state.autoDemo) {
@@ -349,6 +413,13 @@ async function pollCppFrame(nowMs) {
   state.fetching = true;
   try {
     const params = collectInputParams(nowMs);
+    if (params.scene === wheelScene) {
+      const height = document.getElementById("target-height");
+      if (state.autoDemo) height.selectedIndex = [1, 2, 1, 0][Math.floor(params.t_ms / 2000) % 4];
+      params.target_height_m = Number(height.value);
+      params.left_leg_deg = leftLegAngle(nowMs);
+      params.right_leg_deg = rightLegAngle(nowMs);
+    }
     const resp = await fetch("/api/render", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -469,13 +540,16 @@ async function refreshFileList(preserveCurrent = true) {
   } else {
     state.scene = "";
   }
+  hipDemo.disabled = !available.includes(wheelScene);
   sel.value = state.scene;
+  updateLegControls();
   setStatus(state.scene ? `已加载 ${state.scene}（首次切换将自动编译）` : "未在 referee/app/ui/ 下找到 UI .cpp 文件");
 }
 
 // 绑定 UI 控件
 document.getElementById("scene-select").addEventListener("change", (e) => {
   state.scene = e.target.value;
+  setHipPlayback(state.scene === wheelScene && state.autoDemo);
   state.lastFrame = null;
   state.displayedById.clear();
   state.inFlightQueue = [];
@@ -502,6 +576,7 @@ document.getElementById("bg-opacity").addEventListener("input", (e) => { state.b
 document.getElementById("btn-fit").addEventListener("click", fitViewport);
 document.getElementById("btn-auto-demo").addEventListener("click", (e) => {
   state.autoDemo = !state.autoDemo;
+  if (state.scene === wheelScene) setHipPlayback(state.autoDemo);
   e.target.classList.toggle("active", state.autoDemo);
   e.target.textContent = state.autoDemo ? "停止自动演示" : "自动演示动效";
 });

@@ -26,6 +26,9 @@ public:
               get_component_name(),
               rclcpp::NodeOptions{}.automatically_declare_parameters_from_overrides(true)) {
         shift_only_ = get_parameter_or<bool>("shift_only", false);
+        const auto power_ui_x = get_parameter_or<int>("power_ui_x", ui::x_center);
+        chassis_power_ui_.set_x(power_ui_x);
+        chassis_control_power_limit_ui_.set_x(power_ui_x);
         if (has_parameter("unlimited_referee_power_w")) {
             unlimited_referee_power_ = get_parameter("unlimited_referee_power_w").as_double();
             if (!std::isfinite(unlimited_referee_power_) || unlimited_referee_power_ <= 0.)

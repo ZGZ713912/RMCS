@@ -201,6 +201,8 @@ void feed_blackboard(const std::map<std::string, std::string>& kv, double lambda
     bb.set<double>("/chassis/voltage", bat_v);
     bb.set<double>("/chassis/buffercap/voltage", buf_cap_v);
     bb.set<double>("/chassis/tof/front_distance/distance", tof_m);
+    bb.set<double>(
+        "/chassis/tof/chassis_height/distance", get_num(kv, "chassis_height_tof_m", 0.305));
     bb.set<double>("/chassis/power", power_w);
     bb.set<double>("/chassis/control_power_limit", 80.0);
     bb.set<double>("/chassis/supercap/charge_power_limit", ctrl ? 120.0 : 80.0);
@@ -211,11 +213,15 @@ void feed_blackboard(const std::map<std::string, std::string>& kv, double lambda
     bb.set<double>("/chassis/right_back_joint/physical_angle", leg_rad);
     bb.set<double>("/chassis/right_front_joint/physical_angle", leg_rad);
 
+    bb.set<double>("/chassis/control_height", get_num(kv, "target_height_m", 0.305));
+
     // Wheel-leg closed-chain joint vector (smooth squat -> standing -> extended height)
     const double norm = std::clamp((leg_deg - 8.0) / 50.0, 0.0, 1.0);
-    const double hip_l = -(0.35 + norm * 0.90);
+    // Rotate each closed chain as a unit, with mirrored motor axes.
+    const double base_hip = -(0.35 + norm * 0.90);
+    const double hip_l = base_hip + get_num(kv, "left_leg_deg", 0.0) * kDegToRad;
+    const double hip_r = -base_hip - get_num(kv, "right_leg_deg", 0.0) * kDegToRad;
     const double delta_l = 0.15 + norm * 0.90;
-    const double hip_r = -hip_l;
     const double delta_r = -delta_l;
     bb.set<rmcs_description::wheel_leg::JointVector>(
         "/wheel_leg/state/position", {hip_l, hip_l + delta_l, hip_r, hip_r + delta_r, 0.0, 0.0});

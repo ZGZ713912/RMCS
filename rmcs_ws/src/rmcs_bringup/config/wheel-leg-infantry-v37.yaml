@@ -105,6 +105,7 @@ chassis_power_controller:
   ros__parameters:
     unlimited_referee_power_w: 100.0  # Finite base for 0xffff only.
     shift_only: true  # The DR16 knob controls height.
+    power_ui_x: 1140  # Clear the rear-view posture display.
 
 wheel_leg_controller:
   ros__parameters:

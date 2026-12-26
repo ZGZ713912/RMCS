@@ -14,15 +14,9 @@
 
 namespace rmcs_core::referee::app::ui {
 
-// Scene-graph side-view wheel-leg posture widget built on kit::Node.
-// Local origin is the bottom attitude-cluster center; left/right hips sit symmetrically outside the
-// dual-gyro dial at (-/+ kHipSpacing, kHipOffsetY) with outward-facing knees (< (O) >) and slim
-// flat capsule-style rods/joints.
 class WheelLegPosture : public kit::Node {
 public:
-    WheelLegPosture()
-        : left_(-kHipSpacing, kHipOffsetY, 1)
-        , right_(kHipSpacing, kHipOffsetY, -1) {
+    WheelLegPosture() {
         add_child(left_);
         add_child(right_);
     }
@@ -35,32 +29,27 @@ public:
 private:
     using LegGeometry = controller::chassis::wheel_leg::ClosedChainLegGeometry;
 
-    static constexpr double kHipSpacing = 104.0;
-    static constexpr double kHipOffsetY = 26.0;
-    static constexpr float kPixelsPerMeter = 215.0f;
     static constexpr double kRodWidth = 5.0;
+    static constexpr double kHipSpacing = 90.0;
+    static constexpr double kHipHeight = 18.0;
     static constexpr double kCapRadius = 1.0;
     static constexpr double kCapStrokeWidth = 3.0;
     static constexpr double kKneeRadius = 2.0;
     static constexpr double kKneeStrokeWidth = 5.0;
-    static constexpr double kWheelOuterRadius = 7.0;
     static constexpr double kWheelOuterStrokeWidth = 2.0;
     static constexpr kit::Color kColor = kit::Color::WHITE;
 
     class Leg : public kit::Node {
     public:
-        Leg(double offset_x, double offset_y, int mirror)
-            : mirror_(mirror) {
-            set_pos(offset_x, offset_y);
-
+        Leg() {
             hip_cap_.set_radius(kCapRadius);
             hip_cap_.set_stroke_width(kCapStrokeWidth);
             hip_cap_.set_color(kColor);
             hip_cap_.set_visible(false);
             add_child(hip_cap_);
 
-            thigh_.set_color(kColor);
             thigh_.set_stroke_width(kRodWidth);
+            thigh_.set_color(kColor);
             thigh_.set_visible(false);
             add_child(thigh_);
 
@@ -70,8 +59,8 @@ private:
             knee_joint_.set_visible(false);
             add_child(knee_joint_);
 
-            shank_.set_color(kColor);
             shank_.set_stroke_width(kRodWidth);
+            shank_.set_color(kColor);
             shank_.set_visible(false);
             add_child(shank_);
 
@@ -81,7 +70,7 @@ private:
             wheel_hub_.set_visible(false);
             add_child(wheel_hub_);
 
-            wheel_outer_.set_radius(kWheelOuterRadius);
+            wheel_outer_.set_radii(5.6, 8.0);
             wheel_outer_.set_stroke_width(kWheelOuterStrokeWidth);
             wheel_outer_.set_color(kColor);
             wheel_outer_.set_visible(false);
@@ -109,32 +98,38 @@ private:
                 const auto angle =
                     std::remainder(hip - geometry.hip_reference_rad, 2.0 * std::numbers::pi);
                 const Eigen::AngleAxisf rotation{static_cast<float>(angle), geometry.hip_axis_b};
-                const kit::Vec2 knee = project(rotation * Eigen::Vector3f{-0.21f, 0.0f, 0.0f});
-                const kit::Vec2 axle = project(rotation * wheel_at_reference);
-
-                thigh_.set_points({0.0, 0.0}, knee);
-                knee_joint_.set_pos(knee);
-                shank_.set_points(knee, axle);
-                wheel_hub_.set_pos(axle);
-                wheel_outer_.set_pos(axle);
+                const Eigen::Vector3f knee = rotation * Eigen::Vector3f{-0.21f, 0.0f, 0.0f};
+                const Eigen::Vector3f axle = rotation * wheel_at_reference;
+                draw(knee, axle, std::copysign(1.0, -geometry.hip_origin_b_m.y()));
             }
-            hip_cap_.set_visible(valid);
-            thigh_.set_visible(valid);
-            knee_joint_.set_visible(valid);
             shank_.set_visible(valid);
             wheel_hub_.set_visible(valid);
             wheel_outer_.set_visible(valid);
+            hip_cap_.set_visible(valid);
+            thigh_.set_visible(valid);
+            knee_joint_.set_visible(valid);
         }
 
     private:
-        kit::Vec2 project(const Eigen::Vector3f& body) const noexcept {
+        // Mirrored oblique views in the chassis frame. Forward travel recedes toward the dial.
+        static kit::Vec2 project(const Eigen::Vector3f& point, double side) noexcept {
             return {
-                static_cast<double>(mirror_ * std::lround(body.x() * kPixelsPerMeter)),
-                static_cast<double>(std::lround(body.z() * kPixelsPerMeter)),
-            };
+                side * (kHipSpacing - 88.0 * point.x()),
+                kHipHeight + 165.0 * (0.42 * point.x() + 0.91 * point.z())};
         }
 
-        int mirror_;
+        void draw(const Eigen::Vector3f& knee, const Eigen::Vector3f& axle, double side) noexcept {
+            const kit::Vec2 hip_pos{side * kHipSpacing, kHipHeight};
+            const auto knee_pos = project(knee, side);
+            const auto axle_pos = project(axle, side);
+            hip_cap_.set_pos(hip_pos);
+            thigh_.set_points(hip_pos, knee_pos);
+            knee_joint_.set_pos(knee_pos);
+            shank_.set_points(knee_pos, axle_pos);
+            wheel_hub_.set_pos(axle_pos);
+            wheel_outer_.set_pos(axle_pos);
+        }
+
         kit::CircleItem hip_cap_{};
         kit::LineItem thigh_{};
         kit::CircleItem knee_joint_{};

@@ -48,6 +48,36 @@
     <aside class="sidebar">
       <section class="panel-section">
         <div class="panel-header">
+          <span>轮腿步兵</span>
+          <button id="btn-hip-demo" class="primary" disabled>360° 转髋预览</button>
+        </div>
+        <div class="panel-body" id="wheel-leg-rotation" hidden>
+          <div class="slider-row">
+            <label for="target-height">目标高度</label>
+            <select id="target-height">
+              <option value="0.23">低 · 0.23 m</option>
+              <option value="0.305" selected>中 · 0.305 m</option>
+              <option value="0.42">高 · 0.42 m</option>
+            </select>
+          </div>
+          <div class="slider-row">
+            <label for="left-leg-angle">左髋角度</label>
+            <input id="left-leg-angle" type="range" min="0" max="360" value="0" />
+            <span id="left-leg-value">0°</span>
+          </div>
+          <div class="slider-row">
+            <label for="right-leg-angle">右髋角度</label>
+            <input id="right-leg-angle" type="range" min="0" max="360" value="0" />
+            <span id="right-leg-value">0°</span>
+          </div>
+          <div class="toggle-grid">
+            <label class="toggle-item"><input type="checkbox" id="left-leg-play" /> 左髋连续旋转</label>
+            <label class="toggle-item"><input type="checkbox" id="right-leg-play" /> 右髋连续旋转</label>
+          </div>
+        </div>
+      </section>
+      <section class="panel-section">
+        <div class="panel-header">
           <span>状态与输入模拟</span>
           <span style="color:var(--text-2);font-weight:400">直驱 C++ UI</span>
         </div>
@@ -211,6 +241,6 @@
   </footer>
 </div>
 
-<script type="module" src="./app.js"></script>
+<script type="module" src="./app.js?v=height"></script>
 </body>
 </html>

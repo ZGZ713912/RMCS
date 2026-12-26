@@ -182,26 +182,7 @@ public:
         friction_limit_ = friction_limit;
         bullet_limit_ = bullet_limit;
 
-        int scale_angle = 5;
-        double value = 0.0;
-        for (size_t i = 0; i < 4; ++i) {
-            scale_angle += kVisibleAngle / 4;
-            value += static_cast<double>(bullet_limit_) / 4.0;
-
-            bullet_scales_[i].set_radius(kVisibleRadius - kRingWidth - 30);
-            bullet_scales_[i].set_angles(90 + scale_angle - 1, 90 + scale_angle);
-            bullet_scales_[i].set_stroke_width(kRingWidth + 10);
-            bullet_scales_[i].set_color(Color::WHITE);
-
-            const double r = static_cast<double>(kVisibleRadius - kRingWidth + 30);
-            const double angle =
-                static_cast<double>(-scale_angle) * std::numbers::pi_v<double> / 180.0;
-            bullet_scale_numbers_[i].set_pos(r * std::cos(angle), r * std::sin(angle));
-            bullet_scale_numbers_[i].set_color(Color::WHITE);
-            bullet_scale_numbers_[i].set_font_size(15);
-            bullet_scale_numbers_[i].set_stroke_width(2);
-            bullet_scale_numbers_[i].set_value(static_cast<int32_t>(value));
-        }
+        configure_bullet_scale();
     }
 
     void update_auto_aim_enable(bool enable) noexcept {
@@ -257,6 +238,7 @@ public:
     void enable_dual_voltage_scale() noexcept {
         if (!dual_voltage_enabled_) {
             dual_voltage_enabled_ = true;
+            configure_bullet_scale();
             dual_voltage_scale_.set_visible(show_battery_);
         }
     }
@@ -294,9 +276,40 @@ private:
     static constexpr double kBatteryArcEnd = 265.0;
     static constexpr double kVoltageMin = 20.0;
     static constexpr double kVoltageMax = 30.0;
-    static constexpr size_t kVoltageTickCount = 2;
-    static constexpr double kVoltageLabelFontSize = 15.0;
+    static constexpr double kScaleRadius = kVisibleRadius - kRingWidth - 30;
+    static constexpr double kLabelRadius = kVisibleRadius - kRingWidth + 30;
+    static constexpr double kLabelFontSize = 15.0;
+    static constexpr double kBulletTickWidth = kRingWidth + 10;
+    static constexpr double kVoltageTickWidth = kBulletTickWidth - 10.0;
+    static constexpr size_t kDualTickCount = 5;
+    static constexpr size_t kStandardTickCount = 4;
     static constexpr double kCapacitorRadius = kVisibleRadius - kRingWidth - 17;
+
+    static double scale_angle(size_t index, size_t count) noexcept {
+        return 5.0 + kVisibleAngle * (index + 1.0) / count;
+    }
+
+    void configure_bullet_scale() noexcept {
+        const size_t count = dual_voltage_enabled_ ? kDualTickCount : kStandardTickCount;
+        for (size_t i = 0; i < bullet_scales_.size(); ++i) {
+            auto& tick = bullet_scales_[i];
+            tick.set_visible(i < count);
+            if (i >= count)
+                continue;
+            const double angle = scale_angle(i, count);
+            tick.set_angles(90.0 + angle - 1.0, 90.0 + angle);
+        }
+        for (size_t i = 0; i < bullet_scale_numbers_.size(); ++i) {
+            auto& label = bullet_scale_numbers_[i];
+            const size_t mark = dual_voltage_enabled_ ? 2 * i : i;
+            label.set_visible(mark < count);
+            if (mark >= count)
+                continue;
+            const double radians = scale_angle(mark, count) * std::numbers::pi / 180.0;
+            label.set_pos(kLabelRadius * std::cos(radians), -kLabelRadius * std::sin(radians));
+            label.set_value(static_cast<int32_t>(bullet_limit_ * (mark + 1.0) / count));
+        }
+    }
 
     static double voltage_angle(double voltage) noexcept {
         const double ratio = std::clamp(voltage - kVoltageMin, 0.0, kVoltageMax - kVoltageMin)
@@ -363,41 +376,51 @@ private:
         corner_brackets_[2].set_angles(85 - kVisibleAngle - 3, 85 - kVisibleAngle - 1);
         corner_brackets_[3].set_angles(95 + kVisibleAngle + 1, 95 + kVisibleAngle + 3);
 
-        for (size_t i = 0; i < 4; ++i) {
-            bullet_scales_[i].set_priority(PriorityTier::DECORATIVE);
-            bullet_scale_numbers_[i].set_priority(PriorityTier::DECORATIVE);
-            add_child(bullet_scales_[i]);
-            add_child(bullet_scale_numbers_[i]);
+        for (auto& tick : bullet_scales_) {
+            tick.set_radius(kScaleRadius);
+            tick.set_stroke_width(kBulletTickWidth);
+            tick.set_color(Color::WHITE);
+            tick.set_priority(PriorityTier::DECORATIVE);
+            add_child(tick);
+        }
+        for (auto& label : bullet_scale_numbers_) {
+            label.set_font_size(kLabelFontSize);
+            label.set_stroke_width(2.0);
+            label.set_color(Color::WHITE);
+            label.set_priority(PriorityTier::DECORATIVE);
+            add_child(label);
         }
 
-        // Optional 20V-30V dual voltage scale for battery + buffer capacitor (hidden until
-        // enabled).
         dual_voltage_scale_.set_visible(false);
         add_child(dual_voltage_scale_);
 
-        static constexpr std::array<int32_t, kVoltageTickCount> kVoltageMarks = {22, 26};
-        const double label_radius = static_cast<double>(kVisibleRadius - kRingWidth + 30);
-        for (size_t i = 0; i < kVoltageTickCount; ++i) {
-            const double voltage = static_cast<double>(kVoltageMarks[i]);
-            const double angle = voltage_angle(voltage);
+        // Shorten only the outer edge to clear the capacitor arc.
+        constexpr double tick_radius = kScaleRadius - (kBulletTickWidth - kVoltageTickWidth) / 2.0;
+        for (size_t i = 0; i < kDualTickCount; ++i) {
+            const double angle = scale_angle(i, kDualTickCount);
+            auto& tick = voltage_ticks_[i];
+            tick.set_radius(tick_radius);
+            tick.set_angles(270.0 - angle, 271.0 - angle);
+            tick.set_stroke_width(kVoltageTickWidth);
+            tick.set_color(Color::WHITE);
+            tick.set_priority(PriorityTier::DECORATIVE);
+            dual_voltage_scale_.add_child(tick);
 
-            voltage_ticks_[i].set_radius(kVisibleRadius - kRingWidth - 30);
-            voltage_ticks_[i].set_angles(angle, angle + 1.0);
-            voltage_ticks_[i].set_stroke_width(14.0);
-            voltage_ticks_[i].set_color(Color::WHITE);
-            voltage_ticks_[i].set_priority(PriorityTier::DECORATIVE);
-            dual_voltage_scale_.add_child(voltage_ticks_[i]);
-
-            const double radians = (270.0 - angle) * std::numbers::pi_v<double> / 180.0;
-            voltage_labels_[i].set_pos(
-                -std::round(label_radius * std::cos(radians)) - 2.0 * kVoltageLabelFontSize,
-                -std::round(label_radius * std::sin(radians)));
-            voltage_labels_[i].set_font_size(kVoltageLabelFontSize);
-            voltage_labels_[i].set_stroke_width(2.0);
-            voltage_labels_[i].set_color(Color::WHITE);
-            voltage_labels_[i].set_value(kVoltageMarks[i]);
-            voltage_labels_[i].set_priority(PriorityTier::DECORATIVE);
-            dual_voltage_scale_.add_child(voltage_labels_[i]);
+            if (i % 2 != 0)
+                continue;
+            auto& label = voltage_labels_[i / 2];
+            const double radians = angle * std::numbers::pi / 180.0;
+            constexpr double label_width = (0.78 + 0.56) * kLabelFontSize;
+            label.set_pos(
+                -kLabelRadius * std::cos(radians) - label_width, -kLabelRadius * std::sin(radians));
+            label.set_font_size(kLabelFontSize);
+            label.set_stroke_width(2.0);
+            label.set_color(Color::WHITE);
+            label.set_value(
+                static_cast<int32_t>(
+                    kVoltageMin + (kVoltageMax - kVoltageMin) * (i + 1) / kDualTickCount));
+            label.set_priority(PriorityTier::DECORATIVE);
+            dual_voltage_scale_.add_child(label);
         }
 
         buffer_cap_arc_.set_radius(kCapacitorRadius);
@@ -435,12 +458,12 @@ private:
     LineItem line_left_center_{};
     LineItem line_right_center_{};
     std::array<ArcItem, 4> corner_brackets_{};
-    std::array<ArcItem, 4> bullet_scales_{};
-    std::array<NativeInt, 4> bullet_scale_numbers_{};
+    std::array<ArcItem, kDualTickCount> bullet_scales_{};
+    std::array<NativeInt, kStandardTickCount> bullet_scale_numbers_{};
 
     GroupNode dual_voltage_scale_{};
-    std::array<ArcItem, kVoltageTickCount> voltage_ticks_{};
-    std::array<NativeInt, kVoltageTickCount> voltage_labels_{};
+    std::array<ArcItem, kDualTickCount> voltage_ticks_{};
+    std::array<NativeInt, (kDualTickCount + 1) / 2> voltage_labels_{};
     ArcItem buffer_cap_arc_{};
 };
 

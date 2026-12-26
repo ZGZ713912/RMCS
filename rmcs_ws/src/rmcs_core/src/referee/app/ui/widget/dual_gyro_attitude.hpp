@@ -20,12 +20,14 @@ namespace rmcs_core::referee::app::ui {
 //   sweeps left for +omega_z and right for -omega_z; left/right ticks = 100 rpm, top = 200 rpm
 class DualGyroAttitude : public kit::Node {
 public:
+    static constexpr double kDisplayScale = 1.5;
     static constexpr double kOuterRadius = 34.0;
     static constexpr double kYawArcRadius = 40.0;
     static constexpr double kMaxTiltDeg = 20.0;
     static constexpr double kMaxYawRateRpm = 200.0;
 
     DualGyroAttitude() {
+        set_scale(kDisplayScale);
         // Static dial bezel (20 deg) and inner 10 deg concentric scale ring.
         outer_ring_20_.set_radius(kOuterRadius);
         outer_ring_20_.set_stroke_width(2.0);
@@ -180,7 +182,7 @@ private:
         double dx = 0.0;
         double dy = 0.0;
         if (lateral > 1e-9) {
-            dx = -std::round(radius * (u.y() / lateral));
+            dx = std::round(radius * (u.y() / lateral));
             dy = -std::round(radius * (u.x() / lateral));
         }
 

@@ -14,6 +14,7 @@
 
 #include "referee/app/ui/kit/ui_kit.hpp"
 #include "referee/app/ui/widget/dual_gyro_attitude.hpp"
+#include "referee/app/ui/widget/wheel_leg_height.hpp"
 #include "referee/app/ui/widget/wheel_leg_posture.hpp"
 
 namespace rmcs_core::referee::app::ui {
@@ -37,6 +38,7 @@ public:
         register_input("/chassis/angle", chassis_angle_, false);
         register_input("/chassis/control_angle", chassis_control_angle_, false);
         register_input("/gimbal/yaw/angle", gimbal_yaw_angle_, false);
+        register_input("/chassis/control_height", control_height_, false);
         register_input("/wheel_leg/state/position", wheel_leg_position_, false);
         register_input("/wheel_leg/imu/quaternion", chassis_imu_quaternion_, false);
         register_input("/wheel_leg/imu/angular_velocity", chassis_imu_angular_velocity_, false);
@@ -49,6 +51,8 @@ public:
         register_input("/chassis/voltage", chassis_voltage_);
         register_input("/chassis/buffercap/voltage", buffer_capacitor_voltage_, false);
         register_input("/chassis/tof/front_distance/distance", front_tof_distance_, false);
+        register_input(
+            "/chassis/tof/chassis_height/distance", chassis_height_tof_distance_, false);
         register_input("/chassis/control_power_limit", chassis_control_power_limit_, false);
         register_input("/chassis/supercap/charge_power_limit", supercap_charge_power_limit_, false);
 
@@ -73,6 +77,10 @@ public:
 
         update_chassis_direction_indicator();
         update_dual_gyro_attitude();
+        const double height = control_height_.ready() ? *control_height_ : 0.0;
+        wheel_leg_height_.update(height, now);
+        right_guideline_.set_points(
+            {110.0, 0.0}, {std::isfinite(height) && height > 0.0 ? 270.0 : 360.0, 0.0});
         if (wheel_leg_position_.ready())
             wheel_leg_posture_.update(*wheel_leg_position_);
 
@@ -94,6 +102,14 @@ public:
             front_tof_distance_number_.set_value(*front_tof_distance_);
         } else {
             front_tof_distance_number_.set_visible(false);
+        }
+        if (chassis_height_tof_distance_.ready() && std::isfinite(*chassis_height_tof_distance_)
+            && *chassis_height_tof_distance_ >= 0.0) {
+            chassis_height_tof_distance_number_.set_visible(true);
+            chassis_height_tof_distance_number_.set_value(
+                static_cast<int32_t>(std::lround(*chassis_height_tof_distance_ * 100.0)));
+        } else {
+            chassis_height_tof_distance_number_.set_visible(false);
         }
 
         status_ring_.update_bullet_allowance(*robot_bullet_allowance_);
@@ -126,9 +142,9 @@ private:
         center_guidelines_.set_layer(0);
         center_guidelines_.set_priority(kit::PriorityTier::DECORATIVE);
 
-        horizontal_guidelines_.configure(
-            kit::MirrorLinePair::Axis::HORIZONTAL, 110.0, 360.0, kit::Color::WHITE, 2.0);
-        center_guidelines_.add_child(horizontal_guidelines_);
+        left_guideline_.set_points({-360.0, 0.0}, {-110.0, 0.0});
+        center_guidelines_.add_child(left_guideline_);
+        center_guidelines_.add_child(right_guideline_);
 
         vertical_top_guideline_.set_points({0.0, 800.0 - kit::kScreenCenterY}, {0.0, 110.0});
         vertical_top_guideline_.set_color(kit::Color::WHITE);
@@ -168,6 +184,11 @@ private:
         crosshair_.set_stroke_width(2.0);
         crosshair_.set_color(kit::Color::WHITE);
 
+        root_.add_child(wheel_leg_height_);
+        wheel_leg_height_.set_pos(kScreenCenter);
+        wheel_leg_height_.set_layer(2);
+        wheel_leg_height_.set_priority(kit::PriorityTier::DYNAMIC);
+
         root_.add_child(dual_gyro_attitude_);
         dual_gyro_attitude_.set_pos(kAttitudeClusterCenter);
         dual_gyro_attitude_.set_layer(2);
@@ -195,32 +216,42 @@ private:
         chassis_control_direction_indicator_.set_color(kit::Color::CYAN);
         chassis_control_direction_indicator_.set_visible(false);
 
-        // Layer 3: top centered front-TOF distance [m], power limit telemetry, and timer
+        // Layer 3: top centered front-TOF distance [m], bottom-TOF distance [cm], and power limits
         root_.add_child(front_tof_distance_number_);
-        front_tof_distance_number_.set_pos(kit::kScreenCenterX, 856.0);
+        front_tof_distance_number_.set_pos(kit::kScreenCenterX + 6.0, 854.0);
         front_tof_distance_number_.set_layer(3);
         front_tof_distance_number_.set_priority(kit::PriorityTier::DYNAMIC);
-        front_tof_distance_number_.set_font_size(16.0);
+        front_tof_distance_number_.set_font_size(14.0);
         front_tof_distance_number_.set_stroke_width(2.0);
         front_tof_distance_number_.set_color(kit::Color::WHITE);
         front_tof_distance_number_.set_align(kit::TextAlign::CENTER);
         front_tof_distance_number_.set_decimals(1);
         front_tof_distance_number_.set_visible(false);
 
+        root_.add_child(chassis_height_tof_distance_number_);
+        chassis_height_tof_distance_number_.set_pos(kit::kScreenCenterX - 2.0, 820.0);
+        chassis_height_tof_distance_number_.set_layer(3);
+        chassis_height_tof_distance_number_.set_priority(kit::PriorityTier::DYNAMIC);
+        chassis_height_tof_distance_number_.set_font_size(14.0);
+        chassis_height_tof_distance_number_.set_stroke_width(2.0);
+        chassis_height_tof_distance_number_.set_color(kit::Color::WHITE);
+        chassis_height_tof_distance_number_.set_align(kit::TextAlign::RIGHT);
+        chassis_height_tof_distance_number_.set_visible(false);
+
         root_.add_child(chassis_control_power_limit_indicator_);
         chassis_control_power_limit_indicator_.set_pos(kit::kScreenCenterX + 10.0, 820.0);
         chassis_control_power_limit_indicator_.set_layer(3);
         chassis_control_power_limit_indicator_.set_priority(kit::PriorityTier::NORMAL);
-        chassis_control_power_limit_indicator_.set_font_size(20.0);
+        chassis_control_power_limit_indicator_.set_font_size(14.0);
         chassis_control_power_limit_indicator_.set_stroke_width(2.0);
         chassis_control_power_limit_indicator_.set_color(kit::Color::WHITE);
         chassis_control_power_limit_indicator_.set_decimals(3);
 
         root_.add_child(supercap_control_power_limit_indicator_);
-        supercap_control_power_limit_indicator_.set_pos(kit::kScreenCenterX + 10.0, 790.0);
+        supercap_control_power_limit_indicator_.set_pos(kit::kScreenCenterX + 10.0, 798.0);
         supercap_control_power_limit_indicator_.set_layer(3);
         supercap_control_power_limit_indicator_.set_priority(kit::PriorityTier::NORMAL);
-        supercap_control_power_limit_indicator_.set_font_size(20.0);
+        supercap_control_power_limit_indicator_.set_font_size(14.0);
         supercap_control_power_limit_indicator_.set_stroke_width(2.0);
         supercap_control_power_limit_indicator_.set_color(kit::Color::WHITE);
         supercap_control_power_limit_indicator_.set_decimals(3);
@@ -296,6 +327,7 @@ private:
     InputInterface<double> bandwidth_scale_;
     InputInterface<rmcs_msgs::ChassisMode> chassis_mode_;
     InputInterface<double> chassis_angle_, chassis_control_angle_, gimbal_yaw_angle_;
+    InputInterface<double> control_height_;
     InputInterface<rmcs_description::wheel_leg::JointVector> wheel_leg_position_;
     InputInterface<Eigen::Quaterniond> chassis_imu_quaternion_;
     InputInterface<Eigen::Vector3d> chassis_imu_angular_velocity_;
@@ -308,6 +340,7 @@ private:
     InputInterface<double> chassis_voltage_;
     InputInterface<double> buffer_capacitor_voltage_;
     InputInterface<double> front_tof_distance_;
+    InputInterface<double> chassis_height_tof_distance_;
     InputInterface<double> chassis_control_power_limit_;
     InputInterface<double> supercap_charge_power_limit_;
 
@@ -321,7 +354,7 @@ private:
 
     kit::GroupNode root_{};
     kit::GroupNode center_guidelines_{};
-    kit::MirrorLinePair horizontal_guidelines_{};
+    kit::LineItem left_guideline_{}, right_guideline_{};
     kit::LineItem vertical_top_guideline_{};
     kit::LineItem vertical_bottom_guideline_{};
     kit::LineItem yaw_guideline_top_{};
@@ -331,11 +364,13 @@ private:
     kit::CrosshairItem crosshair_{};
     DualGyroAttitude dual_gyro_attitude_{};
     WheelLegPosture wheel_leg_posture_{};
+    WheelLegHeight wheel_leg_height_{};
 
     kit::ArcItem chassis_direction_indicator_{};
     kit::ArcItem chassis_control_direction_indicator_{};
 
     kit::NativeFloat front_tof_distance_number_{};
+    kit::NativeInt chassis_height_tof_distance_number_{};
     kit::NativeFloat chassis_control_power_limit_indicator_{};
     kit::NativeFloat supercap_control_power_limit_indicator_{};
 
