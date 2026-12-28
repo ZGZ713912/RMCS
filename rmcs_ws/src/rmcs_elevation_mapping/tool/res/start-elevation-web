@@ -1,0 +1,344 @@
+#!/usr/bin/env python3
+"""RMCS Elevation Mapping Web Streamer.
+
+Modeled after rmcs_auto_aim_v2/tool/res/start-streamer:
+Serves a Material-3 light/dark Web UI showing:
+  - Live RealSense D435i colorized depth MJPEG stream (/stream/depth.mjpg)
+  - Live rolling elevation map MJPEG stream (/stream/elevation.mjpg)
+  - Interactive 2.5D elevation heightfield + dual wheel-track profiles (/api/map)
+  - Telemetry + host/process stats (/api/context) and remote map reset (POST /api/reset)
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import signal
+import sys
+import threading
+import time
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+DEFAULT_PORT = 18081
+DEFAULT_IPC_DIR = Path("/tmp/rmcs_elevation")
+PROCESS_NAME = "rmcs_executor"
+CLOCK_TICKS = os.sysconf("SC_CLK_TCK")
+CPU_COUNT = os.cpu_count() or 1
+MJPEG_BOUNDARY = b"rmcs-elevation-frame"
+
+
+def read_proc_stat() -> tuple[int, int]:
+    with open("/proc/stat", "r", encoding="utf-8") as f:
+        fields = f.readline().split()
+    values = [int(x) for x in fields[1:]]
+    idle = values[3] + (values[4] if len(values) > 4 else 0)
+    return idle, sum(values)
+
+
+def read_mem_info() -> tuple[int, int]:
+    total = available = 0
+    with open("/proc/meminfo", "r", encoding="utf-8") as f:
+        for line in f:
+            name, _, content = line.partition(":")
+            if name == "MemTotal":
+                total = int(content.split()[0])
+            elif name == "MemAvailable":
+                available = int(content.split()[0])
+    if not total:
+        raise OSError("Empty /proc/meminfo")
+    return total, available
+
+
+def read_load_avg() -> str:
+    with open("/proc/loadavg", "r", encoding="utf-8") as f:
+        return " ".join(f.read().split()[:3])
+
+
+def find_executor_pid() -> int | None:
+    self_pid = os.getpid()
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit() or int(entry) == self_pid:
+            continue
+        try:
+            with open(f"/proc/{entry}/comm", "r", encoding="utf-8") as f:
+                if f.read().strip() == PROCESS_NAME:
+                    return int(entry)
+        except OSError:
+            continue
+    return None
+
+
+def read_process_ticks(pid: int) -> int:
+    with open(f"/proc/{pid}/stat", "r", encoding="utf-8") as f:
+        content = f.read()
+    fields = content[content.rindex(")") + 1 :].split()
+    return int(fields[11]) + int(fields[12])
+
+
+def read_process_rss_kb(pid: int) -> int:
+    with open(f"/proc/{pid}/status", "r", encoding="utf-8") as f:
+        for line in f:
+            if line.startswith("VmRSS:"):
+                return int(line.split()[1])
+    raise OSError(f"No VmRSS for pid {pid}")
+
+
+class ElevationHandler(SimpleHTTPRequestHandler):
+    ipc_dir: Path = DEFAULT_IPC_DIR
+    res_dir: Path = Path(__file__).resolve().parent
+    last_system_sample: tuple[int, int] | None = None
+    last_proc_sample: tuple[int, int, float] | None = None
+    sample_lock = threading.Lock()
+
+    def do_GET(self) -> None:
+        path = self.path.split("?", 1)[0]
+        if path in ("/", "/elevation", "/elevation/"):
+            self._serve_file(self.res_dir / "elevation.html", "text/html; charset=utf-8")
+            return
+        if path == "/api/context":
+            self._api_context()
+            return
+        if path == "/api/map":
+            self._api_map()
+            return
+        if path == "/stream/depth.mjpg":
+            self._serve_mjpeg(self.ipc_dir / "depth.jpg")
+            return
+        if path == "/stream/elevation.mjpg":
+            self._serve_mjpeg(self.ipc_dir / "elevation.jpg")
+            return
+        if path == "/snapshot/depth.jpg":
+            self._serve_file(self.ipc_dir / "depth.jpg", "image/jpeg")
+            return
+        if path == "/snapshot/elevation.jpg":
+            self._serve_file(self.ipc_dir / "elevation.jpg", "image/jpeg")
+            return
+        self.send_error(404, "Not Found")
+
+    def do_POST(self) -> None:
+        path = self.path.split("?", 1)[0]
+        if path == "/api/reset":
+            self._api_reset()
+            return
+        self.send_error(404, "Not Found")
+
+    def _serve_file(self, file_path: Path, content_type: str) -> None:
+        try:
+            data = file_path.read_bytes()
+        except OSError:
+            self.send_error(404, f"Missing {file_path.name}")
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _serve_mjpeg(self, jpg_path: Path) -> None:
+        self.send_response(200)
+        self.send_header("Age", "0")
+        self.send_header("Cache-Control", "no-cache, private")
+        self.send_header("Pragma", "no-cache")
+        self.send_header(
+            "Content-Type", f"multipart/x-mixed-replace; boundary={MJPEG_BOUNDARY.decode()}"
+        )
+        self.end_headers()
+
+        last_mtime_ns = 0
+        try:
+            while True:
+                try:
+                    st = jpg_path.stat()
+                    if st.st_mtime_ns != last_mtime_ns and st.st_size > 128:
+                        data = jpg_path.read_bytes()
+                        if len(data) > 128:
+                            last_mtime_ns = st.st_mtime_ns
+                            header = (
+                                b"--" + MJPEG_BOUNDARY + b"\r\n"
+                                b"Content-Type: image/jpeg\r\n"
+                                b"Content-Length: " + str(len(data)).encode() + b"\r\n\r\n"
+                            )
+                            self.wfile.write(header)
+                            self.wfile.write(data)
+                            self.wfile.write(b"\r\n")
+                            self.wfile.flush()
+                except OSError:
+                    pass
+                time.sleep(1.0 / 25.0)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return
+
+    def _read_state(self) -> dict[str, object] | None:
+        state_path = self.ipc_dir / "state.json"
+        try:
+            st = state_path.stat()
+            age_s = max(0.0, time.time() - st.st_mtime)
+            data = json.loads(state_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                data["staleAgeS"] = round(age_s, 3)
+                data["streamOnline"] = age_s < 2.0
+                return data
+        except (OSError, json.JSONDecodeError):
+            return None
+        return None
+
+    def _api_map(self) -> None:
+        state = self._read_state()
+        if state is None:
+            self._json_response(200, {"status": "waiting", "streamOnline": False})
+            return
+        self._json_response(200, {"status": "ok", "state": state})
+
+    def _api_context(self) -> None:
+        state = self._read_state()
+        summary = None
+        if state is not None:
+            summary = {k: v for k, v in state.items() if k != "grid"}
+        self._json_response(
+            200,
+            {
+                "status": "ok",
+                "context": {
+                    "streamOnline": bool(state and state.get("streamOnline", False)),
+                    "telemetry": summary,
+                    "system": self._read_system_status(),
+                },
+            },
+        )
+
+    def _api_reset(self) -> None:
+        fifo_path = self.ipc_dir / "reset"
+        fd = None
+        try:
+            fd = os.open(str(fifo_path), os.O_WRONLY | os.O_NONBLOCK)
+            os.write(fd, b"1\n")
+            self._json_response(200, {"status": "ok"})
+        except OSError as exc:
+            self._json_response(503, {"status": "error", "message": str(exc)})
+        finally:
+            if fd is not None:
+                os.close(fd)
+
+    def _read_system_status(self) -> dict[str, object]:
+        status: dict[str, object] = {
+            "cpuPercent": None,
+            "loadAvg": None,
+            "memUsedMb": None,
+            "memTotalMb": None,
+            "memPercent": None,
+            "diskUsedGb": None,
+            "diskTotalGb": None,
+            "diskPercent": None,
+            "procName": None,
+            "procCpuPercent": None,
+            "procMemMb": None,
+        }
+        try:
+            idle, total = read_proc_stat()
+            with ElevationHandler.sample_lock:
+                last = ElevationHandler.last_system_sample
+                ElevationHandler.last_system_sample = (idle, total)
+            if last is not None and total > last[1]:
+                busy = (total - last[1]) - (idle - last[0])
+                status["cpuPercent"] = round(busy / (total - last[1]) * 100.0, 1)
+        except OSError:
+            pass
+        try:
+            status["loadAvg"] = read_load_avg()
+        except OSError:
+            pass
+        try:
+            total_kb, avail_kb = read_mem_info()
+            used_kb = total_kb - avail_kb
+            status["memUsedMb"] = used_kb // 1024
+            status["memTotalMb"] = total_kb // 1024
+            status["memPercent"] = round(used_kb / total_kb * 100.0, 1)
+        except OSError:
+            pass
+        try:
+            usage = shutil.disk_usage(str(self.ipc_dir if self.ipc_dir.exists() else Path("/tmp")))
+            status["diskUsedGb"] = round(usage.used / 1e9, 1)
+            status["diskTotalGb"] = round(usage.total / 1e9, 1)
+            status["diskPercent"] = round(usage.used / usage.total * 100.0, 1)
+        except OSError:
+            pass
+
+        pid = find_executor_pid()
+        if pid is not None:
+            status["procName"] = PROCESS_NAME
+            try:
+                status["procMemMb"] = read_process_rss_kb(pid) // 1024
+            except OSError:
+                pass
+            try:
+                ticks = read_process_ticks(pid)
+                now = time.monotonic()
+                with ElevationHandler.sample_lock:
+                    last = ElevationHandler.last_proc_sample
+                    ElevationHandler.last_proc_sample = (pid, ticks, now)
+                if last is not None and last[0] == pid and now > last[2]:
+                    delta = ticks - last[1]
+                    status["procCpuPercent"] = round(
+                        delta / CLOCK_TICKS / (now - last[2]) / CPU_COUNT * 100.0, 1
+                    )
+            except OSError:
+                pass
+        return status
+
+    def _json_response(self, code: int, payload: dict) -> None:
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, fmt: str, *args) -> None:
+        sys.stderr.write(f"[ELEVATION-WEB] {fmt % args}\n")
+
+
+def main() -> int:
+    port = int(os.environ.get("RMCS_ELEVATION_PORT", DEFAULT_PORT))
+    ipc_dir = Path(os.environ.get("RMCS_ELEVATION_IPC_DIR", str(DEFAULT_IPC_DIR)))
+    res_dir = Path(__file__).resolve().parent
+
+    if len(sys.argv) > 1:
+        port = int(sys.argv[1])
+    if len(sys.argv) > 2:
+        ipc_dir = Path(sys.argv[2])
+
+    ElevationHandler.ipc_dir = ipc_dir
+    ElevationHandler.res_dir = res_dir
+
+    server = ThreadingHTTPServer(("0.0.0.0", port), partial(ElevationHandler, directory=str(res_dir)))
+    shutdown_event = threading.Event()
+
+    def _stop(*_args) -> None:
+        if not shutdown_event.is_set():
+            shutdown_event.set()
+            threading.Thread(target=server.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGINT, _stop)
+    signal.signal(signal.SIGTERM, _stop)
+
+    print("RMCS Elevation Mapping Web Server started.\n", flush=True)
+    print(f"  Viewer URL : http://127.0.0.1:{port}/elevation", flush=True)
+    print(f"  Depth MJPEG: http://127.0.0.1:{port}/stream/depth.mjpg", flush=True)
+    print(f"  Elev  MJPEG: http://127.0.0.1:{port}/stream/elevation.mjpg", flush=True)
+    print(f"  IPC Dir    : {ipc_dir}\n", flush=True)
+    print("Press Ctrl+C to stop.", flush=True)
+
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

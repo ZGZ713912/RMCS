@@ -1,0 +1,5 @@
+<library path="rmcs_elevation_mapping_component">
+  <class type="rmcs_elevation_mapping::ElevationMapperComponent" base_class_type="rmcs_executor::Component">
+    <description>Gimbal-TF-coupled rolling 2.5D elevation mapper with long-horizon blind-spot memory and web streaming.</description>
+  </class>
+</library>

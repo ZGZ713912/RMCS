@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>rmcs_elevation_mapping</name>
+  <version>0.1.0</version>
+  <description>Gimbal-mounted front-downward depth camera elevation mapping with long-horizon under-chassis memory and live web streaming for RMCS.</description>
+  <maintainer email="developer@alliance.local">RMCS</maintainer>
+  <license>MIT</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <depend>rclcpp</depend>
+  <depend>pluginlib</depend>
+  <depend>sensor_msgs</depend>
+  <depend>nav_msgs</depend>
+  <depend>rmcs_executor</depend>
+  <depend>rmcs_description</depend>
+  <depend>fast_tf</depend>
+  <depend>rmcs_utility</depend>
+  <depend>realsense_camera</depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

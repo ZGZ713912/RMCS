@@ -1,0 +1,5 @@
+<library path="realsense_camera_component">
+  <class type="realsense_camera::RealsenseD435iComponent" base_class_type="rmcs_executor::Component">
+    <description>Intel RealSense D435i V4L2 Z16 depth and HID-IIO IMU capture component for RMCS.</description>
+  </class>
+</library>

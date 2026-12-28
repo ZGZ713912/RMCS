@@ -1,0 +1,706 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#0e1015">
+    <script>try {const t = localStorage.getItem('elev_theme'); if (t) document.documentElement.dataset.theme = t;} catch { }</script>
+    <title>RMCS Elevation Map &amp; Depth Stream</title>
+    <style>
+        :root {
+            color-scheme: light dark;
+            --page: light-dark(#f6f7fc, #0e1015);
+            --surface: light-dark(#ffffff, #171922);
+            --surface-2: light-dark(#eef0f8, #20232e);
+            --outline: light-dark(rgba(23, 26, 33, 0.09), rgba(228, 226, 236, 0.1));
+            --text: light-dark(#171a21, #e4e2ec);
+            --muted: light-dark(#5c6272, #a3a8b8);
+            --primary: light-dark(#0b57d0, #a8c7fa);
+            --primary-container: light-dark(#d3e3fd, #0842a0);
+            --on-primary-container: light-dark(#041e49, #d3e3fd);
+            --danger-container: light-dark(#f9dedc, #8c1d18);
+            --on-danger-container: light-dark(#410e0b, #f9dedc);
+            --danger: light-dark(#b3261e, #f2b8b5);
+            --ok: light-dark(#146c2e, #7ddba3);
+            --video-bg: #0a0c10;
+            --shadow: 0 1px 3px light-dark(rgba(16, 24, 40, 0.08), rgba(0, 0, 0, 0.4)),
+                0 12px 32px -16px light-dark(rgba(16, 24, 40, 0.18), rgba(0, 0, 0, 0.5));
+            --radius-xl: 24px;
+            --radius-md: 16px;
+        }
+        :root[data-theme="light"] { color-scheme: light; }
+        :root[data-theme="dark"] { color-scheme: dark; }
+
+        *, *::before, *::after { box-sizing: border-box; }
+        html, body {
+            height: 100%;
+            margin: 0;
+            color: var(--text);
+            font-family: system-ui, "Noto Sans", "Microsoft YaHei", sans-serif;
+        }
+        body {
+            overflow: hidden;
+            background:
+                radial-gradient(120% 70% at 80% -20%, color-mix(in srgb, var(--primary) 12%, transparent), transparent 60%),
+                var(--page);
+        }
+        .layout {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) minmax(320px, 370px);
+            gap: 16px;
+            height: 100%;
+            padding: 16px;
+        }
+        .stage, .side-panel {
+            border: 1px solid var(--outline);
+            border-radius: var(--radius-xl);
+            background: var(--surface);
+            box-shadow: var(--shadow);
+        }
+        .stage {
+            display: flex;
+            flex-direction: column;
+            min-height: 0;
+            overflow: hidden;
+            background: var(--video-bg);
+        }
+        .stage-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 12px 16px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+            background: rgba(14, 16, 22, 0.9);
+            color: #e7e9f2;
+        }
+        .status-chip {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            padding: 6px 12px;
+            border-radius: 999px;
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            background: rgba(255, 255, 255, 0.06);
+            font-size: 12px;
+            font-weight: 600;
+        }
+        .status-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: #9aa0ab;
+        }
+        .status-chip[data-tone="live"] .status-dot {
+            background: #34d399;
+            box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.25);
+        }
+        .status-chip[data-tone="idle"] .status-dot { background: #fbbf24; }
+        .tab-group {
+            display: inline-flex;
+            gap: 6px;
+            padding: 4px;
+            border-radius: 999px;
+            background: rgba(255, 255, 255, 0.06);
+        }
+        .tab-btn {
+            border: 0;
+            border-radius: 999px;
+            padding: 6px 14px;
+            background: transparent;
+            color: #b7becf;
+            font: inherit;
+            font-size: 13px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background-color 160ms ease, color 160ms ease;
+        }
+        .tab-btn.is-active {
+            background: var(--primary-container);
+            color: var(--on-primary-container);
+        }
+        .stage-content {
+            position: relative;
+            flex: 1;
+            min-height: 0;
+            padding: 12px;
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+        .dual-grid {
+            display: grid;
+            grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+            gap: 12px;
+            flex: 1;
+            min-height: 0;
+        }
+        .pane {
+            position: relative;
+            min-height: 0;
+            border-radius: var(--radius-md);
+            overflow: hidden;
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            background: #10131a;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .pane img {
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+            display: block;
+        }
+        .pane-label {
+            position: absolute;
+            left: 10px;
+            bottom: 10px;
+            padding: 4px 10px;
+            border-radius: 999px;
+            background: rgba(10, 12, 16, 0.72);
+            color: #e7e9f2;
+            font-size: 12px;
+            font-weight: 600;
+            pointer-events: none;
+        }
+        .canvas-wrap {
+            position: relative;
+            flex: 1;
+            min-height: 0;
+            border-radius: var(--radius-md);
+            overflow: hidden;
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            background: #0d1017;
+        }
+        .canvas-wrap canvas {
+            width: 100%;
+            height: 100%;
+            display: block;
+            cursor: grab;
+        }
+        .canvas-wrap canvas:active { cursor: grabbing; }
+        .canvas-hint {
+            position: absolute;
+            right: 12px;
+            bottom: 10px;
+            padding: 4px 10px;
+            border-radius: 999px;
+            background: rgba(10, 12, 16, 0.72);
+            color: #b7becf;
+            font-size: 12px;
+            pointer-events: none;
+        }
+        .profile-bar {
+            height: 150px;
+            flex: none;
+            border-radius: var(--radius-md);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            background: #10131a;
+            position: relative;
+        }
+        .profile-bar canvas { width: 100%; height: 100%; display: block; }
+        .hidden { display: none !important; }
+
+        .side-panel {
+            display: flex;
+            flex-direction: column;
+            gap: 14px;
+            min-height: 0;
+            padding: 18px;
+            overflow-y: auto;
+            scrollbar-width: thin;
+        }
+        .brand {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+        .brand-mark {
+            display: grid;
+            place-items: center;
+            width: 42px;
+            height: 42px;
+            flex: none;
+            border-radius: 14px;
+            background: var(--primary-container);
+            color: var(--on-primary-container);
+        }
+        .brand h1, .panel-group h2 {
+            margin: 0;
+            font-size: 17px;
+            font-weight: 700;
+            line-height: 1.25;
+        }
+        .brand p, .panel-group p {
+            margin: 0;
+            color: var(--muted);
+            font-size: 12.5px;
+            line-height: 1.45;
+        }
+        .theme-btn {
+            margin-left: auto;
+            border: 1px solid var(--outline);
+            border-radius: 999px;
+            padding: 6px 12px;
+            background: var(--surface-2);
+            color: var(--text);
+            font: inherit;
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+        }
+        .actions {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 10px;
+        }
+        .btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            min-height: 40px;
+            padding: 8px 14px;
+            border: 1px solid var(--outline);
+            border-radius: 999px;
+            background: var(--surface);
+            color: var(--primary);
+            font: inherit;
+            font-size: 13px;
+            font-weight: 600;
+            cursor: pointer;
+        }
+        .btn--primary {
+            border-color: transparent;
+            background: var(--primary-container);
+            color: var(--on-primary-container);
+        }
+        .btn--danger {
+            border-color: transparent;
+            background: var(--danger-container);
+            color: var(--on-danger-container);
+        }
+        .panel-group {
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            padding: 14px;
+            border: 1px solid var(--outline);
+            border-radius: var(--radius-md);
+            background: var(--surface-2);
+        }
+        .kv-list { display: grid; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+        .kv-row {
+            display: flex;
+            justify-content: space-between;
+            gap: 10px;
+            padding: 6px 0;
+        }
+        .kv-row + .kv-row { border-top: 1px dashed var(--outline); }
+        .kv-row > span:first-child { color: var(--muted); }
+        .kv-val { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-weight: 600; }
+        .kv-val[data-ok="true"] { color: var(--ok); }
+
+        .stat-row {
+            display: grid;
+            grid-template-columns: 3.2em minmax(0, 1fr) auto;
+            align-items: center;
+            gap: 10px;
+            font-size: 12.5px;
+        }
+        .stat-label { color: var(--muted); }
+        .stat-val { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-variant-numeric: tabular-nums; }
+        .meter {
+            height: 6px;
+            border-radius: 999px;
+            background: var(--surface);
+            overflow: hidden;
+        }
+        .meter-fill {
+            height: 100%;
+            width: 0;
+            border-radius: inherit;
+            background: var(--primary);
+            transition: width 260ms ease;
+        }
+        .meter-fill.is-high { background: var(--danger); }
+
+        @media (max-width: 1024px) {
+            body { overflow: auto; }
+            .layout { grid-template-columns: 1fr; height: auto; }
+            .dual-grid { grid-template-columns: 1fr; }
+            .stage { min-height: 60vh; }
+        }
+    </style>
+</head>
+
+<body>
+    <main class="layout">
+        <section class="stage">
+            <div class="stage-bar">
+                <div class="status-chip" id="stream-status" data-tone="idle">
+                    <span class="status-dot"></span>
+                    <span id="stream-status-text">等待数据...</span>
+                </div>
+                <div class="tab-group" role="tablist">
+                    <button class="tab-btn is-active" data-view="dual" type="button">深度 + 高程双流</button>
+                    <button class="tab-btn" data-view="iso3d" type="button">2.5D 交互高程图</button>
+                </div>
+            </div>
+
+            <div class="stage-content">
+                <div id="view-dual" class="dual-grid">
+                    <div class="pane">
+                        <img id="img-depth" src="/stream/depth.mjpg" alt="RealSense D435i Depth Stream">
+                        <span class="pane-label">D435i 深度相机串流</span>
+                    </div>
+                    <div class="pane">
+                        <img id="img-elev" src="/stream/elevation.mjpg" alt="Rolling Elevation Map Stream">
+                        <span class="pane-label">里程计对齐高程图 (绿锥=云台FOV · 蓝圈=车下盲区记忆)</span>
+                    </div>
+                </div>
+
+                <div id="view-iso3d" class="canvas-wrap hidden">
+                    <canvas id="iso-canvas"></canvas>
+                    <span class="canvas-hint">拖拽旋转视角 · 滚轮缩放 · 白框=车体 · 绿锥=云台前下视场</span>
+                </div>
+
+                <div class="profile-bar">
+                    <canvas id="profile-canvas"></canvas>
+                    <span class="pane-label">左右轮带高度剖面 [-0.40, +1.55]m（灰影=车下盲区长时记忆段）</span>
+                </div>
+            </div>
+        </section>
+
+        <aside class="side-panel">
+            <header class="brand">
+                <span class="brand-mark">
+                    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2">
+                        <path d="M3 17l6-6 4 4 8-8" />
+                        <path d="M3 21h18" />
+                    </svg>
+                </span>
+                <div>
+                    <h1>RMCS 高程图监控</h1>
+                    <p>D435i 云台前下深度 &amp; 长时盲区记忆</p>
+                </div>
+                <button id="theme-btn" class="theme-btn" type="button">主题</button>
+            </header>
+
+            <div class="actions">
+                <button id="pause-btn" class="btn" type="button">暂停刷新</button>
+                <button id="snap-btn" class="btn btn--primary" type="button">捕获高程帧</button>
+                <button id="reset-btn" class="btn btn--danger" style="grid-column: span 2;" type="button">重置高程图与漂移</button>
+            </div>
+
+            <section class="panel-group">
+                <h2>高程感知与云台状态</h2>
+                <div class="stat-row">
+                    <span class="stat-label">车下记忆</span>
+                    <div class="meter"><div class="meter-fill" id="cov-meter"></div></div>
+                    <span class="stat-val" id="cov-val">-</span>
+                </div>
+                <div class="kv-list">
+                    <div class="kv-row"><span>相机健康</span><span class="kv-val" id="v-cam">-</span></div>
+                    <div class="kv-row"><span>云台 TF / IMU</span><span class="kv-val" id="v-tf">-</span></div>
+                    <div class="kv-row"><span>深度 / 建图帧率</span><span class="kv-val" id="v-fps">-</span></div>
+                    <div class="kv-row"><span>有效栅格 / 融合点</span><span class="kv-val" id="v-cells">-</span></div>
+                    <div class="kv-row"><span>高程范围 (相对底盘)</span><span class="kv-val" id="v-zrange">-</span></div>
+                    <div class="kv-row"><span>Z 漂移补偿</span><span class="kv-val" id="v-drift">-</span></div>
+                    <div class="kv-row"><span>云台 Yaw / Pitch</span><span class="kv-val" id="v-gimbal">-</span></div>
+                    <div class="kv-row"><span>IMU Roll / Pitch</span><span class="kv-val" id="v-imu">-</span></div>
+                </div>
+            </section>
+
+            <section class="panel-group">
+                <h2>系统状态</h2>
+                <p id="sys-load">负载 -</p>
+                <div class="stat-row">
+                    <span class="stat-label">CPU</span>
+                    <div class="meter"><div class="meter-fill" id="sys-cpu-m"></div></div>
+                    <span class="stat-val" id="sys-cpu-v">-</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label">内存</span>
+                    <div class="meter"><div class="meter-fill" id="sys-mem-m"></div></div>
+                    <span class="stat-val" id="sys-mem-v">-</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label">磁盘</span>
+                    <div class="meter"><div class="meter-fill" id="sys-disk-m"></div></div>
+                    <span class="stat-val" id="sys-disk-v">-</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label">进程</span>
+                    <div class="meter"><div class="meter-fill" id="sys-proc-m"></div></div>
+                    <span class="stat-val" id="sys-proc-v">-</span>
+                </div>
+            </section>
+        </aside>
+    </main>
+
+    <script>
+        const $ = (id) => document.getElementById(id);
+        let paused = false;
+        let activeView = 'dual';
+        let latestState = null;
+        let yawAngle = 0.72, pitchAngle = 0.78, zoomScale = 1.05;
+        let dragging = false, lastX = 0, lastY = 0;
+
+        $('theme-btn').addEventListener('click', () => {
+            const cur = document.documentElement.dataset.theme;
+            const next = cur === 'light' ? 'dark' : 'light';
+            document.documentElement.dataset.theme = next;
+            try { localStorage.setItem('elev_theme', next); } catch {}
+        });
+
+        document.querySelectorAll('.tab-btn').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('is-active'));
+                btn.classList.add('is-active');
+                activeView = btn.dataset.view;
+                $('view-dual').classList.toggle('hidden', activeView !== 'dual');
+                $('view-iso3d').classList.toggle('hidden', activeView !== 'iso3d');
+                if (activeView === 'iso3d' && latestState) drawIso3d(latestState);
+            });
+        });
+
+        $('pause-btn').addEventListener('click', () => {
+            paused = !paused;
+            $('pause-btn').textContent = paused ? '恢复刷新' : '暂停刷新';
+            $('img-depth').src = paused ? '/snapshot/depth.jpg?t=' + Date.now() : '/stream/depth.mjpg';
+            $('img-elev').src = paused ? '/snapshot/elevation.jpg?t=' + Date.now() : '/stream/elevation.mjpg';
+        });
+
+        $('snap-btn').addEventListener('click', () => {
+            const a = document.createElement('a');
+            a.href = '/snapshot/elevation.jpg?t=' + Date.now();
+            a.download = `elevation_${Date.now()}.jpg`;
+            a.click();
+        });
+
+        $('reset-btn').addEventListener('click', async () => {
+            try {
+                await fetch('/api/reset', { method: 'POST' });
+            } catch {}
+        });
+
+        const isoCanvas = $('iso-canvas');
+        isoCanvas.addEventListener('pointerdown', (e) => { dragging = true; lastX = e.clientX; lastY = e.clientY; });
+        window.addEventListener('pointerup', () => { dragging = false; });
+        window.addEventListener('pointermove', (e) => {
+            if (!dragging) return;
+            yawAngle += (e.clientX - lastX) * 0.008;
+            pitchAngle = Math.max(0.25, Math.min(1.45, pitchAngle + (e.clientY - lastY) * 0.006));
+            lastX = e.clientX; lastY = e.clientY;
+            if (latestState) drawIso3d(latestState);
+        });
+        isoCanvas.addEventListener('wheel', (e) => {
+            e.preventDefault();
+            zoomScale = Math.max(0.5, Math.min(2.6, zoomScale * (e.deltaY > 0 ? 0.92 : 1.08)));
+            if (latestState) drawIso3d(latestState);
+        }, { passive: false });
+
+        function turboColor(t) {
+            const x = Math.max(0, Math.min(1, t));
+            const r = Math.round(255 * Math.max(0, Math.min(1, 0.1357 + x * (4.615 + x * (-42.66 + x * (132.13 + x * (-152.94 + x * 59.28)))))));
+            const g = Math.round(255 * Math.max(0, Math.min(1, 0.0914 + x * (2.264 + x * (-14.02 + x * (32.21 + x * (-28.76 + x * 8.43)))))));
+            const b = Math.round(255 * Math.max(0, Math.min(1, 0.1066 + x * (12.64 + x * (-60.58 + x * (110.36 + x * (-89.9 + x * 27.34)))))));
+            return `rgb(${r},${g},${b})`;
+        }
+
+        function drawIso3d(state) {
+            const rect = isoCanvas.getBoundingClientRect();
+            if (rect.width < 10 || rect.height < 10) return;
+            if (isoCanvas.width !== Math.round(rect.width) || isoCanvas.height !== Math.round(rect.height)) {
+                isoCanvas.width = Math.round(rect.width);
+                isoCanvas.height = Math.round(rect.height);
+            }
+            const ctx = isoCanvas.getContext('2d');
+            const w = isoCanvas.width, h = isoCanvas.height;
+            ctx.fillStyle = '#0d1017';
+            ctx.fillRect(0, 0, w, h);
+
+            const g = state.grid;
+            if (!g || !g.n) return;
+            const n = g.n, res = g.resolutionM, half = 0.5 * n * res;
+            const scale = Math.min(w, h) * 0.20 * zoomScale;
+            const cx0 = w * 0.5, cy0 = h * 0.56;
+            const cY = Math.cos(yawAngle), sY = Math.sin(yawAngle);
+            const cP = Math.cos(pitchAngle), sP = Math.sin(pitchAngle);
+
+            const project = (x, y, z) => {
+                const xr = cY * x - sY * y;
+                const yr = sY * x + cY * y;
+                const sx = cx0 + xr * scale;
+                const sy = cy0 - (yr * cP + z * sP) * scale;
+                return [sx, sy, yr];
+            };
+
+            const points = [];
+            for (let ix = 0; ix < n; ix++) {
+                const wx = -half + (ix + 0.5) * res;
+                for (let iy = 0; iy < n; iy++) {
+                    const idx = ix * n + iy;
+                    const z = g.heights[idx];
+                    if (z === null || z === undefined) continue;
+                    const wy = -half + (iy + 0.5) * res;
+                    const [sx, sy, depth] = project(wx, wy, z);
+                    points.push({ sx, sy, depth, z, c: g.confidence[idx] || 0 });
+                }
+            }
+            points.sort((a, b) => b.depth - a.depth);
+
+            const ptSize = Math.max(2.5, scale * res * 0.85);
+            for (const p of points) {
+                const norm = (p.z - (-0.65)) / 1.10;
+                ctx.globalAlpha = 0.35 + 0.65 * Math.min(1, p.c);
+                ctx.fillStyle = turboColor(norm);
+                ctx.fillRect(p.sx - ptSize * 0.5, p.sy - ptSize * 0.5, ptSize, ptSize);
+            }
+            ctx.globalAlpha = 1.0;
+
+            // Draw robot chassis + gimbal FOV cone on z=0 plane.
+            const rx = state.odomX - g.centerX;
+            const ry = state.odomY - g.centerY;
+            const cy = Math.cos(state.odomYaw), sy = Math.sin(state.odomYaw);
+            const body = [[0.28, 0.24], [0.28, -0.24], [-0.28, -0.24], [-0.28, 0.24]].map(([bx, by]) =>
+                project(rx + cy * bx - sy * by, ry + sy * bx + cy * by, 0.02)
+            );
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            body.forEach(([sx, sy], i) => i ? ctx.lineTo(sx, sy) : ctx.moveTo(sx, sy));
+            ctx.closePath();
+            ctx.stroke();
+
+            const fov = (state.cameraHfovDeg || 87) * Math.PI / 360;
+            const org = project(rx, ry, 0.15);
+            const fl = project(rx + 1.5 * Math.cos(state.lookYawOdom + fov), ry + 1.5 * Math.sin(state.lookYawOdom + fov), -0.35);
+            const fr = project(rx + 1.5 * Math.cos(state.lookYawOdom - fov), ry + 1.5 * Math.sin(state.lookYawOdom - fov), -0.35);
+            ctx.strokeStyle = '#50ffbe';
+            ctx.beginPath();
+            ctx.moveTo(org[0], org[1]); ctx.lineTo(fl[0], fl[1]);
+            ctx.moveTo(org[0], org[1]); ctx.lineTo(fr[0], fr[1]);
+            ctx.stroke();
+        }
+
+        function drawWheelProfiles(state) {
+            const canvas = $('profile-canvas');
+            const rect = canvas.getBoundingClientRect();
+            if (rect.width < 10 || rect.height < 10) return;
+            if (canvas.width !== Math.round(rect.width) || canvas.height !== Math.round(rect.height)) {
+                canvas.width = Math.round(rect.width);
+                canvas.height = Math.round(rect.height);
+            }
+            const ctx = canvas.getContext('2d');
+            const w = canvas.width, h = canvas.height;
+            ctx.fillStyle = '#10131a';
+            ctx.fillRect(0, 0, w, h);
+
+            const wp = state.wheelProfiles;
+            if (!wp || !wp.points) return;
+            const padL = 44, padR = 16, padT = 16, padB = 28;
+            const plotW = w - padL - padR, plotH = h - padT - padB;
+            const xMin = wp.xMin, xMax = wp.xMin + (wp.points - 1) * wp.step;
+            const zMin = -0.65, zMax = 0.45;
+            const mapX = (x) => padL + (x - xMin) / (xMax - xMin) * plotW;
+            const mapZ = (z) => padT + (1 - (z - zMin) / (zMax - zMin)) * plotH;
+
+            // Shade under-chassis blind zone [-0.30, +0.40]m
+            ctx.fillStyle = 'rgba(110, 220, 255, 0.08)';
+            ctx.fillRect(mapX(-0.30), padT, mapX(0.40) - mapX(-0.30), plotH);
+
+            // Grid lines
+            ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+            ctx.lineWidth = 1;
+            for (const zv of [-0.5, -0.25, 0.0, 0.25]) {
+                const y = mapZ(zv);
+                ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
+                ctx.fillStyle = '#8b93a7';
+                ctx.font = '11px ui-monospace, monospace';
+                ctx.fillText(zv.toFixed(2), 4, y + 4);
+            }
+            const x0 = mapX(0);
+            ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+            ctx.beginPath(); ctx.moveTo(x0, padT); ctx.lineTo(x0, padT + plotH); ctx.stroke();
+
+            const drawTrack = (arr, color) => {
+                ctx.strokeStyle = color;
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                let started = false;
+                for (let i = 0; i < arr.length; i++) {
+                    const [z, c] = arr[i];
+                    if (c < 0.05) { started = false; continue; }
+                    const px = mapX(xMin + i * wp.step), py = mapZ(Math.max(zMin, Math.min(zMax, z)));
+                    if (!started) { ctx.moveTo(px, py); started = true; } else { ctx.lineTo(px, py); }
+                }
+                ctx.stroke();
+            };
+            drawTrack(wp.left || [], '#60a5fa');
+            drawTrack(wp.right || [], '#fb923c');
+        }
+
+        function setMeter(meterEl, valEl, pct, text) {
+            const p = pct == null ? 0 : Math.max(0, Math.min(100, pct));
+            meterEl.style.width = `${p}%`;
+            meterEl.classList.toggle('is-high', p >= 85);
+            valEl.textContent = text;
+        }
+
+        async function pollMap() {
+            if (!paused) {
+                try {
+                    const res = await fetch('/api/map', { cache: 'no-store' });
+                    const data = await res.json();
+                    if (data.status === 'ok' && data.state) {
+                        latestState = data.state;
+                        const s = data.state;
+                        const online = Boolean(s.streamOnline);
+                        $('stream-status').dataset.tone = online ? 'live' : 'idle';
+                        $('stream-status-text').textContent = online ? `实时串流 #${s.seq}` : '信号超时';
+                        $('v-cam').textContent = s.cameraHealthy ? '正常 (D435i)' : '离线';
+                        $('v-cam').dataset.ok = String(Boolean(s.cameraHealthy));
+                        $('v-tf').textContent = `${s.usingTf ? 'RMCS /tf' : '关节角'} · ${s.usingCameraImu ? 'D435i IMU' : '底盘 IMU'}`;
+                        $('v-fps').textContent = `${s.depthFps.toFixed(1)} / ${s.mapFps.toFixed(1)} Hz`;
+                        $('v-cells').textContent = `${s.validCells} / ${s.fusedPoints} pts`;
+                        $('v-zrange').textContent = `[${s.minElevation.toFixed(2)}, ${s.maxElevation.toFixed(2)}] m`;
+                        $('v-drift').textContent = `${(s.driftZ * 1000).toFixed(1)} mm`;
+                        $('v-gimbal').textContent = `${s.gimbalYawRad.toFixed(2)} / ${s.gimbalPitchRad.toFixed(2)} rad`;
+                        $('v-imu').textContent = `${s.imuRollDeg.toFixed(1)}° / ${s.imuPitchDeg.toFixed(1)}°`;
+                        const covPct = s.underChassisCoverage * 100;
+                        setMeter($('cov-meter'), $('cov-val'), covPct, `${covPct.toFixed(1)}%`);
+
+                        drawWheelProfiles(s);
+                        if (activeView === 'iso3d') drawIso3d(s);
+                    }
+                } catch {}
+            }
+            setTimeout(pollMap, 120);
+        }
+
+        async function pollSystem() {
+            try {
+                const res = await fetch('/api/context', { cache: 'no-store' });
+                const data = await res.json();
+                const sys = data?.context?.system;
+                if (sys) {
+                    $('sys-load').textContent = `负载 ${sys.loadAvg ?? '-'}`;
+                    setMeter($('sys-cpu-m'), $('sys-cpu-v'), sys.cpuPercent, sys.cpuPercent != null ? `${sys.cpuPercent}%` : '-');
+                    setMeter($('sys-mem-m'), $('sys-mem-v'), sys.memPercent, sys.memUsedMb != null ? `${sys.memUsedMb}/${sys.memTotalMb} MB` : '-');
+                    setMeter($('sys-disk-m'), $('sys-disk-v'), sys.diskPercent, sys.diskUsedGb != null ? `${sys.diskUsedGb}/${sys.diskTotalGb} GB` : '-');
+                    setMeter($('sys-proc-m'), $('sys-proc-v'), sys.procCpuPercent, sys.procName ? `${sys.procCpuPercent ?? 0}% · ${sys.procMemMb ?? 0}MB` : '未运行');
+                }
+            } catch {}
+            setTimeout(pollSystem, 1500);
+        }
+
+        pollMap();
+        pollSystem();
+    </script>
+</body>
+
+</html>

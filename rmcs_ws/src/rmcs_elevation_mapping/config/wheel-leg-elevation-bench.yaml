@@ -1,0 +1,99 @@
+rmcs_executor:
+  ros__parameters:
+    update_rate: 1000.0
+    components:
+      - realsense_camera::RealsenseD435iComponent -> realsense_d435i
+      - rmcs_elevation_mapping::ElevationMapperComponent -> elevation_mapper
+
+realsense_d435i:
+  ros__parameters:
+    video_device: ""  # Auto-discover Intel RealSense D435i Z16 device
+    width: 640
+    height: 480
+    fps: 30
+    fx: 382.0
+    fy: 382.0
+    cx: 320.0
+    cy: 240.0
+    depth_scale_m: 0.001
+    transport_delay_ms: 25.0
+    enable_iio_imu: true
+    imu_poll_hz: 100.0
+    stale_timeout_ms: 250.0
+
+elevation_mapper:
+  ros__parameters:
+    # Gimbal + D435i front-downward extrinsics (V3.2 / V202 PitchLink mount).
+    use_tf_gimbal: true
+    gimbal_yaw_origin_m: [0.0, 0.000871120294, 0.081496878158]
+    gimbal_pitch_offset_m: [0.000288507117, 0.000441707624, 0.096998994296]
+    camera_in_pitch_m: [0.109200492883, 0.042700172082, 0.030720127546]
+    camera_pitch_down_deg: 27.0
+    camera_roll_deg: 0.0
+    camera_yaw_deg: 0.0
+    gimbal_yaw_sign: 1.0
+    gimbal_pitch_sign: 1.0
+    nominal_base_height_m: 0.35
+
+    # Rolling elevation map (elevation_mapping_cupy formulation + long blind-spot memory).
+    map_length_m: 4.0
+    resolution_m: 0.04
+    sensor_noise_base_m2: 0.0001
+    sensor_noise_factor: 0.004
+    mahalanobis_thresh: 2.5
+    outlier_variance: 0.015
+    max_variance: 1.0
+    wall_num_thresh: 8
+    enable_edge_sharpen: true
+    min_valid_distance_m: 0.22
+    max_valid_distance_m: 3.0
+    max_height_above_sensor_m: 0.8
+    enable_self_filter: false
+    enable_drift_compensation: true
+    drift_compensation_alpha: 0.15
+    max_drift_m: 0.10
+    enable_visibility_cleanup: true
+    ray_stride: 12
+    time_variance_per_s: 0.004
+    blind_zone_variance_scale: 0.15
+    blind_zone_radius_m: 0.85
+    max_age_s: 30.0
+    confidence_variance_scale: 0.06
+    pixel_stride: 4
+    inpaint_iterations: 2
+
+    # Body-leveled RL query patch.
+    local_x_min_m: -0.44
+    local_x_max_m: 1.56
+    local_y_min_m: -0.56
+    local_y_max_m: 0.56
+    local_resolution_m: 0.08
+
+    # Standalone bench mode defaults.
+    wheel_radius_m: 0.06
+    use_camera_imu_fallback: true
+    seed_under_chassis_on_reset: false
+    bench_gimbal_yaw_amp_rad: 0.0
+    bench_gimbal_yaw_freq_hz: 0.25
+    bench_gimbal_pitch_amp_rad: 0.0
+    bench_gimbal_pitch_freq_hz: 0.20
+    bench_linear_vx_m_s: 0.0
+    bench_chassis_yaw_rate_rad_s: 0.0
+
+    # ROS2 topics + live web streaming (tool/res/start-elevation-web).
+    publish_ros_topics: true
+    ros_publish_hz: 10.0
+    log_stats_interval_s: 1.0
+    odom_frame_id: "odom"
+    base_frame_id: "base_link"
+    enable_web_stream: true
+    stream_ipc_dir: "/tmp/rmcs_elevation"
+    web_stream_hz: 15.0
+    web_stream_jpeg_quality: 82
+    elevation_vis_min_m: -0.65
+    elevation_vis_max_m: 0.45
+    camera_hfov_deg: 87.0
+    enable_rtp_stream: false
+    rtp_host: "127.0.0.1"
+    rtp_port: 5002
+    rtp_fps: 15
