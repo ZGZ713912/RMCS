@@ -18,11 +18,22 @@ realsense_d435i:
     depth_scale_m: 0.001
     transport_delay_ms: 25.0
     enable_iio_imu: true
-    imu_poll_hz: 100.0
+    imu_poll_hz: 200.0
     stale_timeout_ms: 250.0
 
 elevation_mapper:
   ros__parameters:
+    pose_mode: "auto"
+    use_camera_imu_attitude: true
+    enable_vio: true
+    vio_voxel_size_m: 0.06
+    vio_submap_radius_m: 4.5
+    vio_submap_max_age_s: 25.0
+    vio_sample_stride: 12
+    vio_icp_iterations: 7
+    vio_min_inliers: 35
+    initial_camera_height_m: 0.55
+
     use_tf_gimbal: true
     gimbal_yaw_origin_m: [0.0, 0.000871120294, 0.081496878158]
     gimbal_pitch_offset_m: [0.000288507117, 0.000441707624, 0.096998994296]
@@ -44,8 +55,8 @@ elevation_mapper:
     wall_num_thresh: 8
     enable_edge_sharpen: true
     min_valid_distance_m: 0.22
-    max_valid_distance_m: 3.0
-    max_height_above_sensor_m: 0.8
+    max_valid_distance_m: 3.2
+    max_height_above_sensor_m: 1.2
     enable_self_filter: false
     enable_drift_compensation: true
     drift_compensation_alpha: 0.15
@@ -85,8 +96,8 @@ elevation_mapper:
     stream_ipc_dir: "/tmp/rmcs_elevation"
     web_stream_hz: 15.0
     web_stream_jpeg_quality: 82
-    elevation_vis_min_m: -0.65
-    elevation_vis_max_m: 0.45
+    elevation_vis_min_m: -0.30
+    elevation_vis_max_m: 0.90
     camera_hfov_deg: 87.0
     enable_rtp_stream: false
     rtp_host: "127.0.0.1"
