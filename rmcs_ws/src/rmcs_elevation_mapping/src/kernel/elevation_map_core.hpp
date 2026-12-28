@@ -31,11 +31,11 @@ struct ElevationMapConfig {
     bool enable_edge_sharpen = true;
 
     double min_valid_distance_m = 0.22;
-    double max_valid_distance_m = 3.00;
-    double max_height_above_sensor_m = 0.80;
-    double ramped_height_range_a = 0.30;
+    double max_valid_distance_m = 3.20;
+    double max_height_above_sensor_m = 1.20;
+    double ramped_height_range_a = 0.45;
     double ramped_height_range_b = 1.00;
-    double ramped_height_range_c = 0.25;
+    double ramped_height_range_c = 0.55;
     double self_filter_radius_xy_m = 0.18;
     double self_filter_z_min_m = -0.32;
     double self_filter_z_max_m = 0.35;
@@ -272,7 +272,8 @@ public:
 
     std::size_t update_from_depth(
         const realsense_camera::DepthFrame& frame, const CameraPoseInOdom& camera_pose,
-        const PoseSnapshot* body_pose_for_self_filter = nullptr) {
+        const PoseSnapshot* body_pose_for_self_filter = nullptr,
+        bool allow_drift_compensation = true) {
         if (!frame.valid())
             return 0;
 
@@ -367,7 +368,7 @@ public:
         if (projected_points_.empty())
             return 0;
 
-        fuse_projected_points(sensor_rel);
+        fuse_projected_points(sensor_rel, allow_drift_compensation);
         return projected_points_.size();
     }
 
@@ -684,7 +685,8 @@ private:
             1.0f);
     }
 
-    void fuse_projected_points(const Eigen::Vector3d& sensor_rel) {
+    void fuse_projected_points(
+        const Eigen::Vector3d& sensor_rel, bool allow_drift_compensation) {
         const float min_var_f = static_cast<float>(cfg_.min_variance);
         const float max_var_f = static_cast<float>(cfg_.max_variance);
         const float init_var_f = static_cast<float>(cfg_.initial_variance);
@@ -693,7 +695,7 @@ private:
         const float noise_base_f = static_cast<float>(cfg_.sensor_noise_base_m2);
         const float noise_fac_f = static_cast<float>(cfg_.sensor_noise_factor);
 
-        if (cfg_.enable_drift_compensation) {
+        if (cfg_.enable_drift_compensation && allow_drift_compensation) {
             double err_sum = 0.0;
             int err_cnt = 0;
             const float drift_var_lim = static_cast<float>(cfg_.drift_compensation_variance_inlier);
@@ -779,7 +781,7 @@ private:
                 continue;
 
             const float inv_c = 1.0f / static_cast<float>(cnt);
-            const float avg_h = std::clamp(acc_h_[idx] * inv_c, -2.0f, 2.0f);
+            const float avg_h = std::clamp(acc_h_[idx] * inv_c, -3.0f, 3.0f);
             const float avg_v = std::clamp(acc_v_[idx] * inv_c, min_var_f, init_var_f);
             if (avg_v > max_var_f) {
                 clear_storage_cell(idx);
