@@ -404,13 +404,14 @@
                 </div>
                 <div class="kv-list">
                     <div class="kv-row"><span>相机健康</span><span class="kv-val" id="v-cam">-</span></div>
-                    <div class="kv-row"><span>云台 TF / IMU</span><span class="kv-val" id="v-tf">-</span></div>
+                    <div class="kv-row"><span>建图模式 / 姿态源</span><span class="kv-val" id="v-tf">-</span></div>
+                    <div class="kv-row"><span>VIO 追踪 / 子图体素</span><span class="kv-val" id="v-vio">-</span></div>
+                    <div class="kv-row"><span>动态高度 Z (相机/底盘)</span><span class="kv-val" id="v-height">-</span></div>
+                    <div class="kv-row"><span>相机 IMU 拍摄角 (俯仰/横滚)</span><span class="kv-val" id="v-imu">-</span></div>
+                    <div class="kv-row"><span>VSLAM 位姿 (X, Y, Yaw)</span><span class="kv-val" id="v-pose">-</span></div>
                     <div class="kv-row"><span>深度 / 建图帧率</span><span class="kv-val" id="v-fps">-</span></div>
                     <div class="kv-row"><span>有效栅格 / 融合点</span><span class="kv-val" id="v-cells">-</span></div>
-                    <div class="kv-row"><span>高程范围 (相对底盘)</span><span class="kv-val" id="v-zrange">-</span></div>
-                    <div class="kv-row"><span>Z 漂移补偿</span><span class="kv-val" id="v-drift">-</span></div>
-                    <div class="kv-row"><span>云台 Yaw / Pitch</span><span class="kv-val" id="v-gimbal">-</span></div>
-                    <div class="kv-row"><span>IMU Roll / Pitch</span><span class="kv-val" id="v-imu">-</span></div>
+                    <div class="kv-row"><span>高程范围 (世界系)</span><span class="kv-val" id="v-zrange">-</span></div>
                 </div>
             </section>
 
@@ -553,21 +554,39 @@
             }
             points.sort((a, b) => b.depth - a.depth);
 
+            const zMinVis = state.elevVisMinM ?? -0.30;
+            const zSpanVis = Math.max(0.1, (state.elevVisMaxM ?? 0.90) - zMinVis);
             const ptSize = Math.max(2.5, scale * res * 0.85);
             for (const p of points) {
-                const norm = (p.z - (-0.65)) / 1.10;
+                const norm = (p.z - zMinVis) / zSpanVis;
                 ctx.globalAlpha = 0.35 + 0.65 * Math.min(1, p.c);
                 ctx.fillStyle = turboColor(norm);
                 ctx.fillRect(p.sx - ptSize * 0.5, p.sy - ptSize * 0.5, ptSize, ptSize);
             }
             ctx.globalAlpha = 1.0;
 
-            // Draw robot chassis + gimbal FOV cone on z=0 plane.
+            // Draw short-term VSLAM 3D trajectory trail.
+            const traj = state.trajectory || [];
+            if (traj.length >= 2) {
+                ctx.strokeStyle = '#38bdf8';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                traj.forEach(([tx, ty, tz], i) => {
+                    const [sx, sy] = project(tx, ty, tz);
+                    if (i === 0) ctx.moveTo(sx, sy);
+                    else ctx.lineTo(sx, sy);
+                });
+                ctx.stroke();
+            }
+
+            // Draw robot/camera chassis at its REAL dynamic world height (baseZ / cameraZ) + tilted FOV cone!
             const rx = state.odomX - g.centerX;
             const ry = state.odomY - g.centerY;
+            const rz = state.baseZ ?? 0.35;
+            const cz = state.cameraZ ?? rz;
             const cy = Math.cos(state.odomYaw), sy = Math.sin(state.odomYaw);
             const body = [[0.28, 0.24], [0.28, -0.24], [-0.28, -0.24], [-0.28, 0.24]].map(([bx, by]) =>
-                project(rx + cy * bx - sy * by, ry + sy * bx + cy * by, 0.02)
+                project(rx + cy * bx - sy * by, ry + sy * bx + cy * by, rz)
             );
             ctx.strokeStyle = '#ffffff';
             ctx.lineWidth = 2;
@@ -577,9 +596,13 @@
             ctx.stroke();
 
             const fov = (state.cameraHfovDeg || 87) * Math.PI / 360;
-            const org = project(rx, ry, 0.15);
-            const fl = project(rx + 1.5 * Math.cos(state.lookYawOdom + fov), ry + 1.5 * Math.sin(state.lookYawOdom + fov), -0.35);
-            const fr = project(rx + 1.5 * Math.cos(state.lookYawOdom - fov), ry + 1.5 * Math.sin(state.lookYawOdom - fov), -0.35);
+            const pitchDn = state.lookPitchDownRad || 0;
+            const coneDist = 1.4;
+            const dzCone = -coneDist * Math.sin(pitchDn);
+            const dxyCone = coneDist * Math.cos(pitchDn);
+            const org = project(rx, ry, cz);
+            const fl = project(rx + dxyCone * Math.cos(state.lookYawOdom + fov), ry + dxyCone * Math.sin(state.lookYawOdom + fov), cz + dzCone);
+            const fr = project(rx + dxyCone * Math.cos(state.lookYawOdom - fov), ry + dxyCone * Math.sin(state.lookYawOdom - fov), cz + dzCone);
             ctx.strokeStyle = '#50ffbe';
             ctx.beginPath();
             ctx.moveTo(org[0], org[1]); ctx.lineTo(fl[0], fl[1]);
@@ -664,13 +687,18 @@
                         $('stream-status-text').textContent = online ? `实时串流 #${s.seq}` : '信号超时';
                         $('v-cam').textContent = s.cameraHealthy ? '正常 (D435i)' : '离线';
                         $('v-cam').dataset.ok = String(Boolean(s.cameraHealthy));
-                        $('v-tf').textContent = `${s.usingTf ? 'RMCS /tf' : '关节角'} · ${s.usingCameraImu ? 'D435i IMU' : '底盘 IMU'}`;
+                        $('v-tf').textContent = `${s.poseMode || 'VIO'} · ${s.usingCameraImu ? 'D435i IMU' : (s.usingTf ? 'RMCS /tf' : '关节角')}`;
+                        const vio = s.vio || {};
+                        $('v-vio').textContent = `${vio.ok ? 'OK' : 'PRED'} · ${vio.inliers ?? 0} in (${(vio.rmseMm ?? 0).toFixed(1)}mm) · ${vio.submapVoxels ?? 0} vox`;
+                        $('v-vio').dataset.ok = String(Boolean(vio.ok));
+                        $('v-height').textContent = `${(s.cameraZ ?? s.baseZ ?? 0).toFixed(2)}m / ${(s.baseZ ?? 0).toFixed(2)}m${s.usingLegFk ? ' (FK)' : ''}`;
+                        $('v-imu').textContent = `${s.imuPitchDeg.toFixed(1)}° / ${s.imuRollDeg.toFixed(1)}°`;
+                        $('v-pose').textContent = `(${s.odomX.toFixed(2)}, ${s.odomY.toFixed(2)})m · ${(s.odomYaw * 57.2958).toFixed(1)}°`;
                         $('v-fps').textContent = `${s.depthFps.toFixed(1)} / ${s.mapFps.toFixed(1)} Hz`;
                         $('v-cells').textContent = `${s.validCells} / ${s.fusedPoints} pts`;
-                        $('v-zrange').textContent = `[${s.minElevation.toFixed(2)}, ${s.maxElevation.toFixed(2)}] m`;
-                        $('v-drift').textContent = `${(s.driftZ * 1000).toFixed(1)} mm`;
-                        $('v-gimbal').textContent = `${s.gimbalYawRad.toFixed(2)} / ${s.gimbalPitchRad.toFixed(2)} rad`;
-                        $('v-imu').textContent = `${s.imuRollDeg.toFixed(1)}° / ${s.imuPitchDeg.toFixed(1)}°`;
+                        const zMinW = s.minElevationWorld ?? s.minElevation;
+                        const zMaxW = s.maxElevationWorld ?? s.maxElevation;
+                        $('v-zrange').textContent = `[${zMinW.toFixed(2)}, ${zMaxW.toFixed(2)}] m`;
                         const covPct = s.underChassisCoverage * 100;
                         setMeter($('cov-meter'), $('cov-val'), covPct, `${covPct.toFixed(1)}%`);
 

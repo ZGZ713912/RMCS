@@ -24,6 +24,7 @@
 
 #include "kernel/elevation_map_core.hpp"
 #include "kernel/gimbal_kinematics.hpp"
+#include "kernel/visual_inertial_odometry.hpp"
 
 namespace rmcs_elevation_mapping::visualization {
 
@@ -33,9 +34,10 @@ struct StreamConfig {
     double publish_hz = 15.0;
     int jpeg_quality = 82;
     double depth_vis_min_m = 0.22;
-    double depth_vis_max_m = 3.00;
-    double elevation_vis_min_m = -0.65;
-    double elevation_vis_max_m = 0.45;
+    double depth_vis_max_m = 3.20;
+    // World-frame elevation visualization color range [m] (ground ~ 0.0 m).
+    double elevation_vis_min_m = -0.30;
+    double elevation_vis_max_m = 0.90;
     double camera_hfov_deg = 87.0;
 
     // Optional GStreamer RTP H.264 output (same workflow as rmcs_auto_aim_v2 + mediamtx).
@@ -53,22 +55,27 @@ struct StreamTelemetry {
     bool camera_healthy = false;
     bool using_tf = false;
     bool using_camera_imu = false;
-    double imu_roll_deg = 0.0;
-    double imu_pitch_deg = 0.0;
+    bool using_leg_fk = false;
+    std::string pose_mode_label = "VSLAM-VIO";
+    double cam_pitch_down_deg = 0.0;
+    double cam_roll_deg = 0.0;
     double gimbal_yaw_rad = 0.0;
     double gimbal_pitch_rad = 0.0;
     double odom_x_m = 0.0;
     double odom_y_m = 0.0;
     double odom_yaw_rad = 0.0;
     double base_z_m = 0.35;
+    double camera_z_m = 0.55;
     double camera_look_yaw_odom = 0.0;
     double camera_look_pitch_down_rad = 0.0;
+    kernel::VioStatus vio{};
+    std::vector<Eigen::Vector3d> trajectory;
     kernel::ElevationMapStatistics stats{};
 };
 
-// Renders colorized Depth Camera + Rolling Elevation Map frames, writes atomic JPEG & JSON
-// snapshots to IPC directory for the tool/ Web UI, handles remote reset FIFO, and optionally
-// pushes a combined side-by-side RTP/H264 stream (matching rmcs_auto_aim_v2).
+// Renders colorized Depth Camera + World-Frame Rolling Elevation Map + VSLAM trajectory,
+// writes atomic JPEG & JSON snapshots to IPC dir for the tool/ Web UI, handles remote reset FIFO,
+// and optionally pushes a combined side-by-side RTP/H264 stream (matching rmcs_auto_aim_v2).
 class StreamPublisher {
 public:
     explicit StreamPublisher(const StreamConfig& config = {})
@@ -92,7 +99,6 @@ public:
     StreamPublisher(const StreamPublisher&) = delete;
     StreamPublisher& operator=(const StreamPublisher&) = delete;
 
-    // Non-blocking check whether the Web UI requested an elevation map reset.
     [[nodiscard]] bool poll_reset_request() noexcept {
         if (reset_fifo_fd_ < 0)
             return false;
@@ -100,11 +106,10 @@ public:
         bool requested = false;
         while (true) {
             const ssize_t n = ::read(reset_fifo_fd_, buf, sizeof(buf));
-            if (n > 0) {
+            if (n > 0)
                 requested = true;
-            } else {
+            else
                 break;
-            }
         }
         return requested;
     }
@@ -204,7 +209,6 @@ private:
                 const double d = static_cast<double>(raw) * scale;
                 if (d < zmin || d > cfg_.depth_vis_max_m)
                     continue;
-                // Closer = brighter/warmer (red/yellow), farther = cooler (blue).
                 const double norm = 1.0 - std::clamp((d - zmin) * inv_span, 0.0, 1.0);
                 dst[x] = static_cast<std::uint8_t>(std::lround(norm * 255.0));
                 m[x] = 255;
@@ -215,7 +219,6 @@ private:
         cv::applyColorMap(gray, color, cv::COLORMAP_TURBO);
         color.setTo(cv::Scalar(18, 20, 26), mask == 0);
 
-        // Center crosshair & HUD overlay.
         const int cx = w / 2;
         const int cy = h / 2;
         cv::line(
@@ -235,14 +238,13 @@ private:
 
         cv::rectangle(color, cv::Rect(0, 0, w, 34), cv::Scalar(12, 14, 20), cv::FILLED);
         const std::string hud = std::format(
-            "D435i Z16 {}x{}  {:.1f}fps  valid:{:.0f}%  IMU P:{:+.1f} R:{:+.1f} deg", w, h,
-            telemetry.depth_fps, telemetry.valid_pixel_ratio * 100.0, telemetry.imu_pitch_deg,
-            telemetry.imu_roll_deg);
+            "D435i {}x{} {:.1f}fps  CamIMU PitchDn:{:+.1f} Roll:{:+.1f}  Z:{:.2f}m", w, h,
+            telemetry.depth_fps, telemetry.cam_pitch_down_deg, telemetry.cam_roll_deg,
+            telemetry.camera_z_m);
         cv::putText(
-            color, hud, cv::Point(12, 23), cv::FONT_HERSHEY_SIMPLEX, 0.50,
+            color, hud, cv::Point(10, 23), cv::FONT_HERSHEY_SIMPLEX, 0.48,
             cv::Scalar(230, 238, 250), 1, cv::LINE_AA);
 
-        // Draw compact depth range colorbar on bottom-right.
         const int bar_w = 140;
         const int bar_h = 10;
         const int bx = w - bar_w - 14;
@@ -275,8 +277,10 @@ private:
         const int n = grid.n;
         const double zmin = cfg_.elevation_vis_min_m;
         const double inv_span = 1.0 / std::max(cfg_.elevation_vis_max_m - zmin, 0.1);
+        const double base_z = grid.center.z();
 
-        // Build top-down image: image row 0 = +X (forward/north in odom), col 0 = +Y (left/west).
+        // Render WORLD-FRAME elevation (z_world = center.z + elevation_rel) so lifting/lowering
+        // the camera or squatting the chassis keeps the terrain color stable!
         cv::Mat raw_gray(n, n, CV_8UC1, cv::Scalar(0));
         cv::Mat raw_valid(n, n, CV_8UC1, cv::Scalar(0));
         cv::Mat raw_conf(n, n, CV_32FC1, cv::Scalar(0.0f));
@@ -285,11 +289,11 @@ private:
             for (int iy = 0; iy < n; ++iy) {
                 const int col = n - 1 - iy;
                 const std::size_t idx = static_cast<std::size_t>(ix * n + iy);
-                const float h = grid.elevation[idx];
-                if (!std::isfinite(h))
+                const float h_rel = grid.elevation[idx];
+                if (!std::isfinite(h_rel))
                     continue;
-                const double norm =
-                    std::clamp((static_cast<double>(h) - zmin) * inv_span, 0.0, 1.0);
+                const double h_world = static_cast<double>(h_rel) + base_z;
+                const double norm = std::clamp((h_world - zmin) * inv_span, 0.0, 1.0);
                 raw_gray.at<std::uint8_t>(row, col) =
                     static_cast<std::uint8_t>(std::lround(norm * 255.0));
                 raw_valid.at<std::uint8_t>(row, col) = 255;
@@ -332,16 +336,24 @@ private:
             cv::line(canvas, q0, q1, cv::Scalar(48, 54, 68), 1);
         }
 
+        // Draw short-term VSLAM trajectory trail in cyan.
+        if (telemetry.trajectory.size() >= 2) {
+            std::vector<cv::Point> trail;
+            trail.reserve(telemetry.trajectory.size());
+            for (const auto& pt : telemetry.trajectory) {
+                trail.push_back(odom_to_px(pt.x() - grid.center.x(), pt.y() - grid.center.y()));
+            }
+            cv::polylines(canvas, trail, false, cv::Scalar(255, 225, 80), 2, cv::LINE_AA);
+        }
+
         const double rx = grid.robot_xy.x() - grid.center.x();
         const double ry = grid.robot_xy.y() - grid.center.y();
         const auto robot_pt = odom_to_px(rx, ry);
 
-        // Under-chassis long-horizon memory ring.
         cv::circle(
             canvas, robot_pt, static_cast<int>(std::lround(blind_zone_radius_m * px_per_m)),
             cv::Scalar(110, 220, 255), 1, cv::LINE_AA);
 
-        // Live gimbal camera FOV cone in odom coordinates.
         const double half_fov = (cfg_.camera_hfov_deg * 0.5) * 3.14159265358979323846 / 180.0;
         const double cone_len = std::min(1.6, grid.half_length_m * 0.85);
         const double yaw_l = telemetry.camera_look_yaw_odom + half_fov;
@@ -353,7 +365,6 @@ private:
         cv::line(canvas, robot_pt, p_cone_l, cv::Scalar(80, 255, 190), 1, cv::LINE_AA);
         cv::line(canvas, robot_pt, p_cone_r, cv::Scalar(80, 255, 190), 1, cv::LINE_AA);
 
-        // Chassis body footprint & heading arrow.
         const double cy = std::cos(grid.robot_yaw);
         const double sy = std::sin(grid.robot_yaw);
         auto body_pt = [&](double bx, double by) {
@@ -366,15 +377,13 @@ private:
             canvas, robot_pt, body_pt(0.42, 0.0), cv::Scalar(70, 220, 255), 2, cv::LINE_AA, 0,
             0.25);
 
-        // Top HUD bar.
         cv::rectangle(canvas, cv::Rect(0, 0, kSize, 34), cv::Scalar(12, 14, 20), cv::FILLED);
         const std::string hud = std::format(
-            "Elevation {}x{} ({:.0f}cm)  cells:{}  under:{:.0f}%  G:({:+.2f},{:+.2f})", n, n,
-            grid.resolution_m * 100.0, telemetry.stats.valid_cells,
-            telemetry.stats.under_chassis_coverage * 100.0, telemetry.gimbal_yaw_rad,
-            telemetry.gimbal_pitch_rad);
+            "{}  VIO:{}({}in)  Z:{:.2f}m  cells:{}  under:{:.0f}%", telemetry.pose_mode_label,
+            telemetry.vio.tracking_ok ? "OK" : "PRED", telemetry.vio.inliers, telemetry.base_z_m,
+            telemetry.stats.valid_cells, telemetry.stats.under_chassis_coverage * 100.0);
         cv::putText(
-            canvas, hud, cv::Point(10, 23), cv::FONT_HERSHEY_SIMPLEX, 0.45,
+            canvas, hud, cv::Point(10, 23), cv::FONT_HERSHEY_SIMPLEX, 0.44,
             cv::Scalar(230, 238, 250), 1, cv::LINE_AA);
 
         return canvas;
@@ -384,34 +393,62 @@ private:
         const kernel::DenseGridSnapshot& grid, const std::vector<double>& wheel_profiles,
         int profile_points, double profile_x_min, double profile_step, double height_scale_m,
         double blind_zone_radius_m, const StreamTelemetry& t) const {
-        // Downsample 100x100 -> 50x50 for fast interactive 2.5D browser rendering.
         const int step = std::max(1, grid.n / 50);
         const int dn = grid.n / step;
+        const double center_z = grid.center.z();
 
         std::string json;
-        json.reserve(32768);
+        json.reserve(40960);
         json += std::format(
             "{{\"seq\":{},\"cameraHealthy\":{},\"usingTf\":{},\"usingCameraImu\":{},"
+            "\"usingLegFk\":{},\"poseMode\":\"{}\","
             "\"depthFps\":{:.1f},\"mapFps\":{:.1f},\"validPixelRatio\":{:.3f},"
             "\"validCells\":{},\"totalCells\":{},\"fusedPoints\":{},"
             "\"underChassisCoverage\":{:.4f},\"driftZ\":{:.4f},"
             "\"minElevation\":{:.4f},\"maxElevation\":{:.4f},"
+            "\"minElevationWorld\":{:.4f},\"maxElevationWorld\":{:.4f},"
             "\"imuRollDeg\":{:.2f},\"imuPitchDeg\":{:.2f},"
             "\"gimbalYawRad\":{:.4f},\"gimbalPitchRad\":{:.4f},"
-            "\"odomX\":{:.4f},\"odomY\":{:.4f},\"odomYaw\":{:.4f},\"baseZ\":{:.4f},"
+            "\"odomX\":{:.4f},\"odomY\":{:.4f},\"odomYaw\":{:.4f},"
+            "\"baseZ\":{:.4f},\"cameraZ\":{:.4f},"
             "\"lookYawOdom\":{:.4f},\"lookPitchDownRad\":{:.4f},"
             "\"blindZoneRadiusM\":{:.3f},\"cameraHfovDeg\":{:.1f},"
-            "\"grid\":{{\"n\":{},\"resolutionM\":{:.4f},\"centerX\":{:.4f},\"centerY\":{:.4f},"
-            "\"heights\":[",
+            "\"elevVisMinM\":{:.2f},\"elevVisMaxM\":{:.2f},"
+            "\"vio\":{{\"ok\":{},\"inliers\":{},\"extracted\":{},\"rmseMm\":{:.1f},"
+            "\"submapVoxels\":{},\"degenerateXy\":{}}},"
+            "\"trajectory\":[",
             t.frame_sequence, t.camera_healthy ? "true" : "false", t.using_tf ? "true" : "false",
-            t.using_camera_imu ? "true" : "false", t.depth_fps, t.map_fps, t.valid_pixel_ratio,
-            t.stats.valid_cells, t.stats.total_cells, t.stats.fused_points_last_frame,
-            t.stats.under_chassis_coverage, t.stats.cumulative_drift_z_m, t.stats.min_elevation_m,
-            t.stats.max_elevation_m, t.imu_roll_deg, t.imu_pitch_deg, t.gimbal_yaw_rad,
-            t.gimbal_pitch_rad, t.odom_x_m, t.odom_y_m, t.odom_yaw_rad, t.base_z_m,
-            t.camera_look_yaw_odom, t.camera_look_pitch_down_rad, blind_zone_radius_m,
-            cfg_.camera_hfov_deg, dn, grid.resolution_m * static_cast<double>(step),
-            grid.center.x(), grid.center.y());
+            t.using_camera_imu ? "true" : "false", t.using_leg_fk ? "true" : "false",
+            t.pose_mode_label, t.depth_fps, t.map_fps, t.valid_pixel_ratio, t.stats.valid_cells,
+            t.stats.total_cells, t.stats.fused_points_last_frame, t.stats.under_chassis_coverage,
+            t.stats.cumulative_drift_z_m, t.stats.min_elevation_m, t.stats.max_elevation_m,
+            t.stats.min_elevation_m + center_z, t.stats.max_elevation_m + center_z, t.cam_roll_deg,
+            t.cam_pitch_down_deg, t.gimbal_yaw_rad, t.gimbal_pitch_rad, t.odom_x_m, t.odom_y_m,
+            t.odom_yaw_rad, t.base_z_m, t.camera_z_m, t.camera_look_yaw_odom,
+            t.camera_look_pitch_down_rad, blind_zone_radius_m, cfg_.camera_hfov_deg,
+            cfg_.elevation_vis_min_m, cfg_.elevation_vis_max_m,
+            t.vio.tracking_ok ? "true" : "false", t.vio.inliers, t.vio.extracted_points,
+            t.vio.rmse_m * 1000.0, t.vio.submap_voxels, t.vio.degenerate_xy ? "true" : "false");
+
+        const std::size_t max_trail = 160;
+        const std::size_t t_stride =
+            t.trajectory.size() > max_trail ? (t.trajectory.size() / max_trail + 1) : 1;
+        bool first_t = true;
+        for (std::size_t i = 0; i < t.trajectory.size(); i += t_stride) {
+            if (!first_t)
+                json.push_back(',');
+            first_t = false;
+            const auto& pt = t.trajectory[i];
+            json += std::format(
+                "[{:.3f},{:.3f},{:.3f}]", pt.x() - grid.center.x(), pt.y() - grid.center.y(),
+                pt.z());
+        }
+
+        json += std::format(
+            "],\"grid\":{{\"n\":{},\"resolutionM\":{:.4f},\"centerX\":{:.4f},\"centerY\":{:.4f},"
+            "\"centerZ\":{:.4f},\"heights\":[",
+            dn, grid.resolution_m * static_cast<double>(step), grid.center.x(), grid.center.y(),
+            center_z);
 
         std::string conf_arr;
         conf_arr.reserve(12000);
@@ -421,15 +458,16 @@ private:
                 const int src_ix = std::min(grid.n - 1, ix * step + step / 2);
                 const int src_iy = std::min(grid.n - 1, iy * step + step / 2);
                 const std::size_t idx = static_cast<std::size_t>(src_ix * grid.n + src_iy);
-                const float h = grid.elevation[idx];
+                const float h_rel = grid.elevation[idx];
                 const float c = grid.confidence[idx];
                 if (!first) {
                     json.push_back(',');
                     conf_arr.push_back(',');
                 }
                 first = false;
-                if (std::isfinite(h)) {
-                    json += std::format("{:.3f}", h);
+                if (std::isfinite(h_rel)) {
+                    // Export world-frame elevation for stable 2.5D terrain rendering.
+                    json += std::format("{:.3f}", static_cast<double>(h_rel) + center_z);
                     conf_arr += std::format("{:.2f}", c);
                 } else {
                     json += "null";

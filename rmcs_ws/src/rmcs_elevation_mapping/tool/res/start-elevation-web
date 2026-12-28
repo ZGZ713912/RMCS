@@ -11,6 +11,7 @@ Serves a Material-3 light/dark Web UI showing:
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import shutil
@@ -303,14 +304,28 @@ class ElevationHandler(SimpleHTTPRequestHandler):
 
 
 def main() -> int:
-    port = int(os.environ.get("RMCS_ELEVATION_PORT", DEFAULT_PORT))
-    ipc_dir = Path(os.environ.get("RMCS_ELEVATION_IPC_DIR", str(DEFAULT_IPC_DIR)))
-    res_dir = Path(__file__).resolve().parent
+    parser = argparse.ArgumentParser(description="RMCS Elevation Mapping Web Streamer")
+    parser.add_argument("positional_port", nargs="?", type=int, default=None)
+    parser.add_argument("positional_ipc_dir", nargs="?", type=str, default=None)
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=int(os.environ.get("RMCS_ELEVATION_PORT", DEFAULT_PORT)),
+        help=f"HTTP listen port (default: {DEFAULT_PORT})",
+    )
+    parser.add_argument(
+        "--ipc-dir",
+        type=str,
+        default=os.environ.get("RMCS_ELEVATION_IPC_DIR", str(DEFAULT_IPC_DIR)),
+        help=f"IPC directory written by elevation_mapper (default: {DEFAULT_IPC_DIR})",
+    )
+    args = parser.parse_args()
 
-    if len(sys.argv) > 1:
-        port = int(sys.argv[1])
-    if len(sys.argv) > 2:
-        ipc_dir = Path(sys.argv[2])
+    port = args.positional_port if args.positional_port is not None else args.port
+    ipc_dir = Path(
+        args.positional_ipc_dir if args.positional_ipc_dir is not None else args.ipc_dir
+    )
+    res_dir = Path(__file__).resolve().parent
 
     ElevationHandler.ipc_dir = ipc_dir
     ElevationHandler.res_dir = res_dir
