@@ -39,6 +39,11 @@ public:
         double depth_scale_m = 0.001;
         double transport_delay_ms = 25.0;
         bool enable_iio_imu = true;
+        // Axis transform from Linux HID-IIO (BMI055 raw) -> optical (X=right, Y=down, Z=fwd)
+        // matches librealsense dm_v2_imu_calib_parser (_imu_2_depth_rot = diag(-1, 1, -1)),
+        // then optical -> robotics camera_link (X=fwd, Y=left, Z=up):
+        //   cam = (-hid.z, +hid.x, -hid.y), det = +1.
+        Eigen::Vector3d imu_axis_signs{1.0, 1.0, 1.0};
     };
 
     D435iDriver() = default;
@@ -210,6 +215,15 @@ public:
         return copied;
     }
 
+    bool open_imu_only(const Config& config) {
+        config_ = config;
+        accel_iio_dir_.clear();
+        gyro_iio_dir_.clear();
+        if (config_.enable_iio_imu)
+            discover_iio_imu();
+        return has_iio_imu();
+    }
+
     ImuSample read_iio_imu() const {
         ImuSample sample;
         if (!has_iio_imu())
@@ -229,10 +243,14 @@ public:
         const Eigen::Vector3d a_hid(ax * accel_scale_, ay * accel_scale_, az * accel_scale_);
         const Eigen::Vector3d g_hid(gx * gyro_scale_, gy * gyro_scale_, gz * gyro_scale_);
 
-        // Right-handed mapping from Linux D435i HID-IIO (X=left, Y=up, Z=forward)
-        // into robotics camera_link (X=forward, Y=left, Z=up): det = +1.
-        sample.accel_mps2 = Eigen::Vector3d(a_hid.z(), a_hid.x(), a_hid.y());
-        sample.gyro_rad_s = Eigen::Vector3d(g_hid.z(), g_hid.x(), g_hid.y());
+        // Official librealsense D435i/D455/D457 HID-IIO -> optical frame alignment:
+        //   v_opt (X=right, Y=down, Z=forward) = (-v_hid.x, +v_hid.y, -v_hid.z)
+        // Optical -> robotics camera_link (X=forward, Y=left, Z=up):
+        //   v_cam = (+v_opt.z, -v_opt.x, -v_opt.y) = (-v_hid.z, +v_hid.x, -v_hid.y), det = +1.
+        const Eigen::Vector3d a_cam(-a_hid.z(), a_hid.x(), -a_hid.y());
+        const Eigen::Vector3d g_cam(-g_hid.z(), g_hid.x(), -g_hid.y());
+        sample.accel_mps2 = a_cam.cwiseProduct(config_.imu_axis_signs);
+        sample.gyro_rad_s = g_cam.cwiseProduct(config_.imu_axis_signs);
         sample.timestamp = ImuSample::Clock::now();
         sample.valid = sample.accel_mps2.allFinite() && sample.gyro_rad_s.allFinite();
         return sample;
